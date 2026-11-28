@@ -386,6 +386,52 @@ function cancelTask() {
       assert(document.getElementById('adv8-orch-planner').textContent === '编排器内置规划器', `ADV-8.13: Orchestrator planner label translated ("${document.getElementById('adv8-orch-planner').textContent}")`);
       assert(document.getElementById('adv8-opt-low').textContent === '低' && document.getElementById('adv8-opt-med').textContent === '中' && document.getElementById('adv8-opt-high').textContent === '高', 'ADV-8.14: Thinking effort submenu options translated');
 
+      log('\n--- ADV-9: Round 3 Deep UI Coverage & Orchestrator Picker Protection ---');
+      const r3Root = document.createElement('div');
+      r3Root.id = 'adv9-round3-root';
+      r3Root.innerHTML = `
+        <div>
+          <button type="button"><div id="adv9-kw-title">Knowledge Work</div><div id="adv9-kw-desc">Simplified interface for research, writing, and everyday tasks.</div></button>
+          <button type="button"><div id="adv9-se-title">Software Engineering</div><div id="adv9-se-desc">Full interface for coding, developer tools, and managing agents.</div></button>
+        </div>
+        <div id="adv9-exec-tip" role="tooltip">For speed and efficiency in execution tasks</div>
+        <button type="button" data-testid="orchestrator-picker-row" data-model-base="Gemini 3.8 Flash">
+          <span id="adv9-orch-row-name" class="truncate text-left">Gemini 3.8 Flash</span>
+          <span id="adv9-orch-row-effort" class="shrink-0 opacity-70">Medium</span>
+        </button>
+        <div id="adv9-reset-lt1m">Resets in &lt;1m</div>
+        <div id="adv9-labs-label">Chat Layout (experimental)</div>
+        <div id="adv9-labs-unmapped">WebMCP (experimental)</div>
+      `;
+      const planDiv = document.createElement('div');
+      planDiv.id = 'adv9-your-plan';
+      planDiv.appendChild(document.createTextNode('Your plan: '));
+      planDiv.appendChild(document.createTextNode('Google AI Ultra'));
+      r3Root.appendChild(planDiv);
+
+      const noMatchDiv = document.createElement('div');
+      noMatchDiv.id = 'adv9-no-settings';
+      noMatchDiv.appendChild(document.createTextNode('No settings match “'));
+      noMatchDiv.appendChild(document.createTextNode('proxy'));
+      noMatchDiv.appendChild(document.createTextNode('”'));
+      r3Root.appendChild(noMatchDiv);
+
+      sandbox.appendChild(r3Root);
+      await sleep(40);
+
+      assert(document.getElementById('adv9-kw-title').textContent === '知识工作', `ADV-9.1: Knowledge Work card title translated ("${document.getElementById('adv9-kw-title').textContent}")`);
+      assert(document.getElementById('adv9-kw-desc').textContent === '面向研究、写作和日常任务的精简界面。', 'ADV-9.2: Knowledge Work description translated');
+      assert(document.getElementById('adv9-se-title').textContent === '软件工程', 'ADV-9.3: Software Engineering card title translated');
+      assert(document.getElementById('adv9-se-desc').textContent === '包含编码、开发者工具和智能体管理的完整界面。', 'ADV-9.4: Software Engineering description translated');
+      assert(document.getElementById('adv9-exec-tip').textContent === '在执行任务中兼顾速度与效率', `ADV-9.5: Executor tooltip translated ("${document.getElementById('adv9-exec-tip').textContent}")`);
+      assert(document.getElementById('adv9-orch-row-name').textContent === 'Gemini 3.8 Flash', `ADV-9.6: orchestrator-picker-row model name preserved ("${document.getElementById('adv9-orch-row-name').textContent}")`);
+      assert(document.getElementById('adv9-orch-row-effort').textContent === '中', `ADV-9.7: orchestrator-picker-row effort pill translated ("${document.getElementById('adv9-orch-row-effort').textContent}")`);
+      assert(document.getElementById('adv9-reset-lt1m').textContent === '<1分钟后重置', `ADV-9.8: Resets in <1m translated ("${document.getElementById('adv9-reset-lt1m').textContent}")`);
+      assert(document.getElementById('adv9-labs-label').textContent === '对话布局（实验性）', `ADV-9.9: Labs known (experimental) label translated ("${document.getElementById('adv9-labs-label').textContent}")`);
+      assert(document.getElementById('adv9-labs-unmapped').textContent === 'WebMCP（实验性）', `ADV-9.10: Labs unknown (experimental) label suffix translated ("${document.getElementById('adv9-labs-unmapped').textContent}")`);
+      assert(document.getElementById('adv9-your-plan').textContent.startsWith('您的套餐：'), `ADV-9.11: Your plan split prefix translated ("${document.getElementById('adv9-your-plan').textContent}")`);
+      assert(document.getElementById('adv9-no-settings').textContent === '没有匹配“proxy”的设置', `ADV-9.12: Split No settings match translated ("${document.getElementById('adv9-no-settings').textContent}")`);
+
       // -----------------------------------------------------------------------
       // TEST SUITE SUMMARY
       // -----------------------------------------------------------------------

@@ -106,6 +106,8 @@ class TestAntigravity236EngineUpgrades(unittest.TestCase):
         const iconSibling = makeEl('div', 'shrink-0', {{ 'data-testid': 'file-tree-node-icon' }});
         const fileNameDiv = makeEl('div', 'truncate', {{}}, iconSibling);
         if (eng.isBypassedElement(fileNameDiv) !== true) process.exit(14);
+        const orchPickerBtn = makeEl('button', 'flex items-center justify-between', {{ 'data-testid': 'orchestrator-picker-row', 'data-model-base': 'Gemini 3.8 Flash' }});
+        if (eng.isBypassedElement(orchPickerBtn) !== false) process.exit(15);
         console.log("BYPASS_OK");
         """
         self.assertEqual(self._run_node(js), "BYPASS_OK")
@@ -282,7 +284,20 @@ const mustTranslate = {
   'Ran command': '\u5df2\u8fd0\u884c\u547d\u4ee4',
   '3 tasks running': '3 \u4e2a\u4efb\u52a1\u8fd0\u884c\u4e2d',
   'Open image preview 2 of 5': '\u6253\u5f00\u7b2c 2/5 \u4e2a\u56fe\u7247\u9884\u89c8',
-  'Model unavailable, retrying in 5s...': '\u6a21\u578b\u6682\u4e0d\u53ef\u7528\uff0c5\u79d2\u540e\u91cd\u8bd5\u2026'
+  'Model unavailable, retrying in 5s...': '\u6a21\u578b\u6682\u4e0d\u53ef\u7528\uff0c5\u79d2\u540e\u91cd\u8bd5\u2026',
+  'Knowledge Work': '\u77e5\u8bc6\u5de5\u4f5c',
+  'Simplified interface for research, writing, and everyday tasks.': '\u9762\u5411\u7814\u7a76\u3001\u5199\u4f5c\u548c\u65e5\u5e38\u4efb\u52a1\u7684\u7cbe\u7b80\u754c\u9762\u3002',
+  'Software Engineering': '\u8f6f\u4ef6\u5de5\u7a0b',
+  'Full interface for coding, developer tools, and managing agents.': '\u5305\u542b\u7f16\u7801\u3001\u5f00\u53d1\u8005\u5de5\u5177\u548c\u667a\u80fd\u4f53\u7ba1\u7406\u7684\u5b8c\u6574\u754c\u9762\u3002',
+  'For speed and efficiency in execution tasks': '\u5728\u6267\u884c\u4efb\u52a1\u4e2d\u517c\u987e\u901f\u5ea6\u4e0e\u6548\u7387',
+  'Resets in <1m': '<1\u5206\u949f\u540e\u91cd\u7f6e',
+  'Send Immediately': '\u7acb\u5373\u53d1\u9001',
+  'Proceed in Sandbox': '\u5728\u6c99\u76d2\u4e2d\u81ea\u52a8\u6267\u884c',
+  'Chat Layout (experimental)': '\u5bf9\u8bdd\u5e03\u5c40\uff08\u5b9e\u9a8c\u6027\uff09',
+  'WebMCP (experimental)': 'WebMCP\uff08\u5b9e\u9a8c\u6027\uff09',
+  'Your plan: ': '\u60a8\u7684\u5957\u9910\uff1a ',
+  'A high-risk mode that disables all safety barriers. The agent operates with full system access, auto-executes all terminal commands, and reads or writes to all local files without review prompts.':
+    '\u6781\u9ad8\u98ce\u9669\u6a21\u5f0f\uff0c\u5c06\u7981\u7528\u6240\u6709\u5b89\u5168\u9632\u62a4\u680f\u3002\u667a\u80fd\u4f53\u62e5\u6709\u5b8c\u6574\u7cfb\u7edf\u6743\u9650\uff0c\u65e0\u9700\u5ba1\u67e5\u786e\u8ba4\u5373\u53ef\u81ea\u52a8\u6267\u884c\u6240\u6709\u7ec8\u7aef\u547d\u4ee4\u5e76\u8bfb\u5199\u672c\u5730\u4efb\u610f\u6587\u4ef6\u3002'
 };
 for (const [k, expected] of Object.entries(mustTranslate)) {
   const got = engine.translateText(k);
