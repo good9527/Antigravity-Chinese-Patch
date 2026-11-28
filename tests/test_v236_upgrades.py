@@ -225,8 +225,85 @@ class TestInstallerAndDictionaryScale(unittest.TestCase):
             "No agents running",
             "Checking…",
             "Weekly limit",
+            "Low",
+            "Medium",
+            "High",
+            "Extra High",
+            "Leaving Soon",
+            "Notice",
+            "Paid Pro",
+            "The Orchestrator's own planner",
+            "Ran command",
+            "Explored",
+            "Waiting for your approval",
+            "Hide earlier steps",
         ]:
             self.assertIn(required, d)
+        for blocked in ["Flash", "Flash Lite", "Gemini Flash Next"]:
+            self.assertNotIn(blocked, d)
+
+    def test_03_model_names_preserved_while_notices_and_efforts_translated(self):
+        script = r"""
+const engine = require('./dist/engine.js');
+const keepRaw = [
+  'Gemini 4 Hydrogen',
+  'Gemini 3.8 Flash',
+  'Gemini 4 Carbon',
+  'Gemini 4 Argon',
+  'Gemini 4 Neon',
+  'Claude Sonnet 4.6 (Thinking)',
+  'Claude Opus 4.6 (Thinking)',
+  'GPT-OSS 120B (Medium)',
+  'Flash',
+  'Flash Lite',
+  'Gemini Flash Next'
+];
+for (const s of keepRaw) {
+  const res = engine.translateText(s);
+  if (res !== null) {
+    console.error('Model name translated unexpectedly:', s, '->', res);
+    process.exit(1);
+  }
+}
+const mustTranslate = {
+  'Use Hydrogen for better quality with lower quota usage. Leaving on Nov 30.':
+    '\u5efa\u8bae\u6539\u7528 Hydrogen\uff0c\u6548\u679c\u66f4\u4f73\u4e14\u914d\u989d\u6d88\u8017\u66f4\u4f4e\u3002\u5f53\u524d\u6a21\u578b\u5c06\u4e8e 11\u670830\u65e5 \u4e0b\u7ebf\u3002',
+  'Leaving Soon': '\u5373\u5c06\u4e0b\u7ebf',
+  'Notice': '\u63d0\u793a',
+  'Paid Pro': '\u4ed8\u8d39 Pro \u7248',
+  'Low': '\u4f4e',
+  'Medium': '\u4e2d',
+  'High': '\u9ad8',
+  'Extra High': '\u8d85\u9ad8',
+  "The Orchestrator's own planner": '\u7f16\u6392\u5668\u5185\u7f6e\u89c4\u5212\u5668',
+  'Default (Gemini Pro)': '\u9ed8\u8ba4 (Gemini Pro)',
+  'Gemini Models': 'Gemini \u7cfb\u5217\u6a21\u578b',
+  'Your quota for Gemini 4 Hydrogen resets in 2h.': '\u60a8\u7684 Gemini 4 Hydrogen \u914d\u989d\u5c06\u4e8e in 2h \u91cd\u7f6e\u3002',
+  'Ran command': '\u5df2\u8fd0\u884c\u547d\u4ee4',
+  '3 tasks running': '3 \u4e2a\u4efb\u52a1\u8fd0\u884c\u4e2d',
+  'Open image preview 2 of 5': '\u6253\u5f00\u7b2c 2/5 \u4e2a\u56fe\u7247\u9884\u89c8',
+  'Model unavailable, retrying in 5s...': '\u6a21\u578b\u6682\u4e0d\u53ef\u7528\uff0c5\u79d2\u540e\u91cd\u8bd5\u2026'
+};
+for (const [k, expected] of Object.entries(mustTranslate)) {
+  const got = engine.translateText(k);
+  if (got !== expected) {
+    console.error('Mismatch for', k, 'expected:', expected, 'got:', got);
+    process.exit(1);
+  }
+}
+"""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not available")
+        proc = subprocess.run(
+            [node, "-e", script],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_02_powershell_scripts_syntax_valid(self):
         pwsh = shutil.which("powershell")

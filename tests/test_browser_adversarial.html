@@ -322,6 +322,70 @@ function cancelTask() {
       assert(document.getElementById('adv7-changes').textContent === '3 个文件有更改', `ADV-7.7: Files With Changes counter translated ("${document.getElementById('adv7-changes').textContent}")`);
       assert(splitSpan.childNodes.length === 3 && splitSpan.textContent === '思考中 (5秒)', `ADV-7.8: React split Text nodes translated in-place ("${splitSpan.textContent}", nodes=${splitSpan.childNodes.length})`);
 
+      // =========================================================================
+      // ADV-8: Model Selector Preservation vs Effort / Badges / Server Warnings
+      // =========================================================================
+      log('\n--- ADV-8: Model Selector Preservation & Effort/Badge Localization ---');
+      const modelRoot = document.createElement('div');
+      modelRoot.id = 'adv8-model-root';
+      modelRoot.innerHTML = `
+        <button type="button" data-testid="model-selector-trigger" data-model-label="Gemini 4 Hydrogen Extra High">
+          <span id="adv8-trigger-wrap">Gemini 4 Hydrogen<span class="opacity-70"> </span><span id="adv8-trigger-effort" class="opacity-70"> Extra High</span></span>
+        </button>
+        <div data-testid="model-selector-panel">
+          <span id="adv8-effort-base" data-testid="model-selector-effort-group" data-model-base="Gemini 3.8 Flash">Gemini 3.8 Flash</span>
+          <span id="adv8-row-effort">Medium</span>
+          <div data-tooltip-id="adv8-tip-1" class="bg-secondary opacity-70"><span id="adv8-badge-leaving">Leaving Soon</span></div>
+          <div id="adv8-tip-1">Use Hydrogen for better quality with lower quota usage. Leaving on Nov 30.</div>
+
+          <div data-testid="model-selector-item" data-model-label="Claude Sonnet 4.6 (Thinking)">
+            <span class="flex items-center gap-1.5 min-w-0">
+              <span id="adv8-claude" class="truncate text-sm text-left">Claude Sonnet 4.6 (Thinking)</span>
+              <div data-tooltip-id="adv8-tip-2" class="bg-secondary opacity-70"><span id="adv8-badge-notice">Notice</span></div>
+            </span>
+          </div>
+
+          <div data-testid="model-selector-item" data-model-label="My Custom Local Model">
+            <span class="flex items-center gap-1.5 min-w-0">
+              <span id="adv8-custom-model" class="truncate text-sm text-left">My Custom Local Model</span>
+            </span>
+          </div>
+
+          <div data-testid="model-selector-plan-locked-item" data-model-label="Gemini 4 Carbon">
+            <span class="flex items-center gap-1.5 min-w-0 text-muted-foreground">
+              <span id="adv8-carbon" class="truncate text-sm text-left">Gemini 4 Carbon</span>
+              <div class="bg-secondary rounded-full"><span id="adv8-badge-paidpro">Paid Pro</span></div>
+            </span>
+          </div>
+
+          <div data-testid="model-selector-orchestrator">
+            <span id="adv8-orch-title">Orchestrator</span>
+            <span id="adv8-orch-planner" data-testid="model-selector-orchestrator-model">The Orchestrator's own planner</span>
+          </div>
+
+          <span id="adv8-opt-low" data-testid="model-selector-effort-option" data-effort="low">Low</span>
+          <span id="adv8-opt-med" data-testid="model-selector-effort-option" data-effort="medium">Medium</span>
+          <span id="adv8-opt-high" data-testid="model-selector-effort-option" data-effort="high">High</span>
+        </div>
+      `;
+      sandbox.appendChild(modelRoot);
+      await sleep(40);
+
+      assert(document.getElementById('adv8-trigger-wrap').firstChild.nodeValue === 'Gemini 4 Hydrogen', `ADV-8.1: Trigger model name kept untranslated ("${document.getElementById('adv8-trigger-wrap').firstChild.nodeValue}")`);
+      assert(document.getElementById('adv8-trigger-effort').textContent.trim() === '超高', `ADV-8.2: Trigger effort badge translated ("${document.getElementById('adv8-trigger-effort').textContent}")`);
+      assert(document.getElementById('adv8-effort-base').textContent === 'Gemini 3.8 Flash', 'ADV-8.3: effort-group base model name kept untranslated');
+      assert(document.getElementById('adv8-row-effort').textContent === '中', `ADV-8.4: Row effort label translated ("${document.getElementById('adv8-row-effort').textContent}")`);
+      assert(document.getElementById('adv8-badge-leaving').textContent === '即将下线', `ADV-8.5: Leaving Soon badge translated ("${document.getElementById('adv8-badge-leaving').textContent}")`);
+      assert(document.getElementById('adv8-tip-1').textContent === '建议改用 Hydrogen，效果更佳且配额消耗更低。当前模型将于 11月30日 下线。', `ADV-8.6: Deprecation tooltip translated ("${document.getElementById('adv8-tip-1').textContent}")`);
+      assert(document.getElementById('adv8-claude').textContent === 'Claude Sonnet 4.6 (Thinking)', 'ADV-8.7: Claude model name kept untranslated');
+      assert(document.getElementById('adv8-badge-notice').textContent === '提示', `ADV-8.8: Notice badge translated ("${document.getElementById('adv8-badge-notice').textContent}")`);
+      assert(document.getElementById('adv8-custom-model').textContent === 'My Custom Local Model', 'ADV-8.9: Custom unbranded model row protected structurally');
+      assert(document.getElementById('adv8-carbon').textContent === 'Gemini 4 Carbon', 'ADV-8.10: Plan-locked model name kept untranslated');
+      assert(document.getElementById('adv8-badge-paidpro').textContent === '付费 Pro 版', `ADV-8.11: Paid Pro badge translated ("${document.getElementById('adv8-badge-paidpro').textContent}")`);
+      assert(document.getElementById('adv8-orch-title').textContent === '编排器', 'ADV-8.12: Orchestrator title translated');
+      assert(document.getElementById('adv8-orch-planner').textContent === '编排器内置规划器', `ADV-8.13: Orchestrator planner label translated ("${document.getElementById('adv8-orch-planner').textContent}")`);
+      assert(document.getElementById('adv8-opt-low').textContent === '低' && document.getElementById('adv8-opt-med').textContent === '中' && document.getElementById('adv8-opt-high').textContent === '高', 'ADV-8.14: Thinking effort submenu options translated');
+
       // -----------------------------------------------------------------------
       // TEST SUITE SUMMARY
       // -----------------------------------------------------------------------
