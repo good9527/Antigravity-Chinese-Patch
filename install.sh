@@ -71,8 +71,10 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CACHE_DIR="$HOME/.antigravity-chinese-patch"
 CACHED_PRELOAD="$CACHE_DIR/preload.js"
+CACHED_MAIN_PATCH="$CACHE_DIR/main-patch.js"
 CACHED_AUTOHEAL="$CACHE_DIR/auto_heal.sh"
 PATCH_MARKER="// Antigravity Chinese Localization Patch"
+MAIN_PATCH_MARKER="// Antigravity Chinese Localization Main-Process Patch"
 REPO_OWNER="good9527"
 REPO_NAME="Antigravity-Chinese-Patch"
 
@@ -134,42 +136,60 @@ fi
 sync_offline_cache() {
     mkdir -p "$CACHE_DIR"
     local source_preload="$1"
-    if [ -f "$source_preload" ]; then
+    local source_main="${2:-}"
+    local source_autoheal="${3:-}"
+    if [ -n "$source_preload" ] && [ -f "$source_preload" ] && [ "$source_preload" != "$CACHED_PRELOAD" ]; then
         cp "$source_preload" "$CACHED_PRELOAD"
     fi
 
+    if [ -z "$source_main" ] && [ -f "$SCRIPT_DIR/dist/main-patch.js" ]; then
+        source_main="$SCRIPT_DIR/dist/main-patch.js"
+    fi
+    if [ -n "$source_main" ] && [ -f "$source_main" ] && [ "$source_main" != "$CACHED_MAIN_PATCH" ]; then
+        cp "$source_main" "$CACHED_MAIN_PATCH"
+    fi
+
     # Sync watcher scripts
-    if [ -f "$SCRIPT_DIR/watcher/auto_heal.sh" ]; then
-        cp "$SCRIPT_DIR/watcher/auto_heal.sh" "$CACHED_AUTOHEAL"
-        chmod +x "$CACHED_AUTOHEAL"
-    elif [ -f "$SCRIPT_DIR/auto_heal.sh" ]; then
-        cp "$SCRIPT_DIR/auto_heal.sh" "$CACHED_AUTOHEAL"
+    if [ -z "$source_autoheal" ]; then
+        if [ -f "$SCRIPT_DIR/watcher/auto_heal.sh" ]; then
+            source_autoheal="$SCRIPT_DIR/watcher/auto_heal.sh"
+        elif [ -f "$SCRIPT_DIR/auto_heal.sh" ]; then
+            source_autoheal="$SCRIPT_DIR/auto_heal.sh"
+        fi
+    fi
+    if [ -n "$source_autoheal" ] && [ -f "$source_autoheal" ] && [ "$source_autoheal" != "$CACHED_AUTOHEAL" ]; then
+        cp "$source_autoheal" "$CACHED_AUTOHEAL"
         chmod +x "$CACHED_AUTOHEAL"
     fi
 }
 
 # 4. Multi-Mirror CDN Waterfall Downloader
-download_patch_cdn() {
-    local dest="$1"
+download_cdn_file() {
+    local rel_path="$1"
+    local dest="$2"
     local timestamp=$(date +%s%N 2>/dev/null || date +%s)
     local mirrors=(
-        "https://fastly.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/dist/preload.js?t=$timestamp"
-        "https://testingcf.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/dist/preload.js?t=$timestamp"
-        "https://ghfast.top/https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/dist/preload.js?t=$timestamp"
-        "https://cdn.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/dist/preload.js?t=$timestamp"
-        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/dist/preload.js?t=$timestamp"
+        "https://fastly.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/$rel_path?t=$timestamp"
+        "https://testingcf.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/$rel_path?t=$timestamp"
+        "https://ghfast.top/https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$rel_path?t=$timestamp"
+        "https://cdn.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/$rel_path?t=$timestamp"
+        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$rel_path?t=$timestamp"
     )
 
     for url in "${mirrors[@]}"; do
         log "Connecting to mirror: $url ..."
         if curl -fsSL "$url" -o "$dest" --connect-timeout 5 2>/dev/null; then
             if [ -s "$dest" ] && [ $(wc -c < "$dest") -gt 50 ]; then
-                log "Successfully downloaded from mirror!"
+                log "Successfully downloaded $rel_path from mirror!"
                 return 0
             fi
         fi
     done
     return 1
+}
+
+download_patch_cdn() {
+    download_cdn_file "dist/preload.js" "$1"
 }
 
 # 5. Daemon Controller (launchd on macOS, systemd on Linux)
@@ -367,14 +387,134 @@ print(json.dumps(out))
 }
 
 # 7. Action: Restore Backup
+asar_patch_helper() {
+    local mode="$1"
+    local asar_in="$2"
+    local asar_out="$3"
+    local preload_file="${4:-}"
+    local main_file="${5:-}"
+    python3 - "$mode" "$asar_in" "$asar_out" "$preload_file" "$main_file" << 'EOF'
+import sys, os, json, struct, time
+
+mode, asar_in, asar_out, preload_path, main_path = sys.argv[1:6]
+preload_marker = "// Antigravity Chinese Localization Patch"
+main_marker = "// Antigravity Chinese Localization Main-Process Patch"
+
+preload_code = ""
+main_code = ""
+if mode != "strip":
+    with open(preload_path, 'r', encoding='utf-8') as pf:
+        p_full = pf.read()
+    preload_code = p_full[p_full.index(preload_marker):] if preload_marker in p_full else p_full
+    if main_path and os.path.exists(main_path):
+        with open(main_path, 'r', encoding='utf-8') as mf:
+            m_full = mf.read()
+        main_code = m_full[m_full.index(main_marker):] if main_marker in m_full else m_full
+
+def patch_entry(f, data_start, entry, marker, code, strip_only):
+    f.seek(data_start + entry['offset'])
+    old_txt = f.read(entry['size']).decode('utf-8', errors='ignore')
+    if marker in old_txt:
+        old_txt = old_txt.split(marker)[0].rstrip()
+    new_txt = old_txt if strip_only else (old_txt + '\n\n' + code)
+    new_bytes = new_txt.encode('utf-8')
+    entry['new_data'] = new_bytes
+    entry['node']['size'] = len(new_bytes)
+    entry['node'].pop('integrity', None)
+
+max_retries = 5
+patched = False
+for attempt in range(max_retries):
+    try:
+        with open(asar_in, 'rb') as f:
+            magic, u2, u3, json_size = struct.unpack('<IIII', f.read(16))
+            if magic != 4:
+                raise ValueError(f"Invalid ASAR magic: {magic}")
+            header = json.loads(f.read(json_size).decode('utf-8'))
+            data_start = 8 + u2
+
+            entries = []
+            def collect(node, path=''):
+                if 'files' in node:
+                    for k, v in node['files'].items():
+                        collect(v, f'{path}/{k}' if path else k)
+                else:
+                    entries.append({
+                        'path': path,
+                        'node': node,
+                        'offset': int(node.get('offset', 0)),
+                        'size': int(node.get('size', 0)),
+                        'unpacked': node.get('unpacked', False)
+                    })
+
+            collect(header)
+            preload_entry = next((e for e in entries if e['path'].endswith('dist/preload.js') or e['path'].endswith('dist\\preload.js')), None)
+            if not preload_entry:
+                sys.exit(1)
+
+            strip_only = (mode == "strip")
+            patch_entry(f, data_start, preload_entry, preload_marker, preload_code, strip_only)
+
+            if strip_only or main_code:
+                main_entry = next((e for e in entries if e['path'] in ('dist/main.js', 'dist\\main.js') or e['path'].endswith('/dist/main.js')), None)
+                if main_entry:
+                    patch_entry(f, data_start, main_entry, main_marker, main_code, strip_only)
+
+            entries.sort(key=lambda e: e['offset'])
+            cur_offset = 0
+            for e in entries:
+                if e['unpacked']:
+                    continue
+                e['node']['offset'] = str(cur_offset)
+                cur_offset += len(e['new_data']) if 'new_data' in e else e['size']
+
+            new_json_bytes = json.dumps(header, separators=(',', ':')).encode('utf-8')
+            new_json_size = len(new_json_bytes)
+            padding = (4 - (new_json_size % 4)) % 4
+            header_payload = new_json_size + padding
+
+            tmp_asar = asar_out + '.patched.tmp'
+            with open(tmp_asar, 'wb') as out:
+                out.write(struct.pack('<IIII', 4, header_payload + 8, header_payload + 4, new_json_size))
+                out.write(new_json_bytes)
+                if padding > 0:
+                    out.write(b'\x00' * padding)
+                for e in entries:
+                    if e['unpacked']:
+                        continue
+                    if 'new_data' in e:
+                        out.write(e['new_data'])
+                    else:
+                        f.seek(data_start + e['offset'])
+                        out.write(f.read(e['size']))
+
+        os.replace(tmp_asar, asar_out)
+        patched = True
+        break
+    except Exception as ex:
+        if attempt == max_retries - 1:
+            print(f"Error during patching: {ex}", file=sys.stderr)
+            sys.exit(1)
+        time.sleep(0.5)
+
+if not patched:
+    sys.exit(1)
+EOF
+}
+
 invoke_restore() {
-    if [ -z "$ASAR_PATH" ] || [ -z "$BACKUP_ASAR" ] || [ ! -f "$BACKUP_ASAR" ]; then
-        echo "Error: Backup app.asar.bak not found. Cannot restore."
+    if [ -n "$ASAR_PATH" ] && [ -n "$BACKUP_ASAR" ] && [ -f "$BACKUP_ASAR" ]; then
+        log "Restoring original pristine client binary from backup..."
+        cp "$BACKUP_ASAR" "$ASAR_PATH"
+        log "Successfully restored original client!"
+    elif [ -n "$ASAR_PATH" ] && [ -f "$ASAR_PATH" ]; then
+        log "Backup not found; cleanly stripping injected localization markers..."
+        asar_patch_helper "strip" "$ASAR_PATH" "$ASAR_PATH"
+        log "Successfully stripped localization patches from client!"
+    else
+        echo "Error: Backup app.asar.bak and active app.asar not found. Cannot restore."
         exit 1
     fi
-    log "Restoring original pristine client binary from backup..."
-    cp "$BACKUP_ASAR" "$ASAR_PATH"
-    log "Successfully restored original client!"
 }
 
 # 8. Action: Uninstall
@@ -409,7 +549,7 @@ invoke_install() {
 
     log "Target Antigravity ASAR: $ASAR_PATH"
 
-    # Step 1: Backup
+    # Step 1: Backup (strip clean backup if currently patched without .bak)
     local is_patched=false
     if grep -q "$PATCH_MARKER" "$ASAR_PATH" 2>/dev/null; then
         is_patched=true
@@ -420,27 +560,38 @@ invoke_install() {
         cp "$ASAR_PATH" "$BACKUP_ASAR"
     else
         if [ ! -f "$BACKUP_ASAR" ]; then
-            log "Creating backup of current client..."
-            cp "$ASAR_PATH" "$BACKUP_ASAR"
+            log "Extracting pristine unpatched backup to app.asar.bak..."
+            asar_patch_helper "strip" "$ASAR_PATH" "$BACKUP_ASAR"
         else
             log "Backup app.asar.bak verified."
         fi
     fi
 
-    # Step 2: Obtain patch code (Local -> Cache -> CDN Waterfall)
+    # Step 2: Obtain patch code (Local package -> Latest CDN -> Offline Cache Fallback)
     local patch_file=""
+    local main_patch_file=""
     if [ -f "$SCRIPT_DIR/dist/preload.js" ]; then
         patch_file="$SCRIPT_DIR/dist/preload.js"
-        sync_offline_cache "$patch_file"
-    elif [ -f "$CACHED_PRELOAD" ]; then
-        patch_file="$CACHED_PRELOAD"
+        [ -f "$SCRIPT_DIR/dist/main-patch.js" ] && main_patch_file="$SCRIPT_DIR/dist/main-patch.js"
+        sync_offline_cache "$patch_file" "$main_patch_file" ""
     else
         local temp_dir=$(mktemp -d 2>/dev/null || mktemp -d -t 'antigravity_patch')
         local dl_preload="$temp_dir/preload.js"
-        log "Downloading patch from CDN mirrors..."
+        local dl_main="$temp_dir/main-patch.js"
+        local dl_autoheal="$temp_dir/auto_heal.sh"
+        log "Downloading latest localization patch from CDN mirrors..."
         if download_patch_cdn "$dl_preload"; then
-            patch_file="$dl_preload"
-            sync_offline_cache "$dl_preload"
+            local dl_main_ok=""
+            local dl_heal_ok=""
+            download_cdn_file "dist/main-patch.js" "$dl_main" && dl_main_ok="$dl_main"
+            download_cdn_file "watcher/auto_heal.sh" "$dl_autoheal" && dl_heal_ok="$dl_autoheal"
+            sync_offline_cache "$dl_preload" "$dl_main_ok" "$dl_heal_ok"
+            patch_file="$CACHED_PRELOAD"
+            [ -f "$CACHED_MAIN_PATCH" ] && main_patch_file="$CACHED_MAIN_PATCH"
+        elif [ -f "$CACHED_PRELOAD" ]; then
+            log "CDN unreachable. Falling back to offline cache..."
+            patch_file="$CACHED_PRELOAD"
+            [ -f "$CACHED_MAIN_PATCH" ] && main_patch_file="$CACHED_MAIN_PATCH"
         fi
         rm -rf "$temp_dir"
     fi
@@ -452,101 +603,9 @@ invoke_install() {
 
     # Step 3: Native In-Place Python ASAR Injection (Zero Process Killing)
     log "Applying zero-disruption in-place ASAR injection..."
-    python3 - "$ASAR_PATH" "$BACKUP_ASAR" "$patch_file" << 'EOF'
-import sys, os, json, struct, time
-
-asar_path = sys.argv[1]
-backup_path = sys.argv[2]
-patch_path = sys.argv[3]
-marker = "// Antigravity Chinese Localization Patch"
-
-with open(patch_path, 'r', encoding='utf-8') as pf:
-    patch_full = pf.read()
-
-if marker in patch_full:
-    patch_code = patch_full[patch_full.index(marker):]
-else:
-    patch_code = patch_full
-
-source_asar = backup_path if os.path.exists(backup_path) else asar_path
-
-max_retries = 5
-patched = False
-
-for attempt in range(max_retries):
-    try:
-        with open(source_asar, 'rb') as f:
-            magic, u2, u3, json_size = struct.unpack('<IIII', f.read(16))
-            header_json = f.read(json_size).decode('utf-8')
-            header = json.loads(header_json)
-            data_start = 8 + u2
-
-            entries = []
-            def collect(node, path=''):
-                if 'files' in node:
-                    for k, v in node['files'].items():
-                        collect(v, f'{path}/{k}' if path else k)
-                else:
-                    is_unpacked = node.get('unpacked', False)
-                    offset = int(node.get('offset', 0))
-                    size = int(node.get('size', 0))
-                    entries.append({'path': path, 'node': node, 'offset': offset, 'size': size, 'unpacked': is_unpacked})
-
-            collect(header)
-            preload_entry = next((e for e in entries if e['path'].endswith('dist/preload.js') or e['path'].endswith('dist\\preload.js')), None)
-            if not preload_entry:
-                sys.exit(1)
-
-            f.seek(data_start + preload_entry['offset'])
-            old_preload = f.read(preload_entry['size']).decode('utf-8', errors='ignore')
-            if marker in old_preload:
-                old_preload = old_preload.split(marker)[0].rstrip()
-
-            new_preload = (old_preload + '\n\n' + patch_code).encode('utf-8')
-            preload_entry['new_data'] = new_preload
-            preload_entry['node']['size'] = len(new_preload)
-
-            if 'integrity' in preload_entry['node']:
-                del preload_entry['node']['integrity']
-
-            entries.sort(key=lambda e: e['offset'])
-            cur_offset = 0
-            for e in entries:
-                if e['unpacked']: continue
-                e['node']['offset'] = str(cur_offset)
-                cur_offset += len(e.get('new_data', b'')) if 'new_data' in e else e['size']
-
-            new_json_bytes = json.dumps(header, separators=(',', ':')).encode('utf-8')
-            new_json_size = len(new_json_bytes)
-            padding = (4 - (new_json_size % 4)) % 4
-            header_payload = new_json_size + padding
-
-            tmp_asar = asar_path + '.patched.tmp'
-            with open(tmp_asar, 'wb') as out:
-                out.write(struct.pack('<IIII', 4, header_payload + 8, header_payload + 4, new_json_size))
-                out.write(new_json_bytes)
-                if padding > 0:
-                    out.write(b'\x00' * padding)
-                for e in entries:
-                    if e['unpacked']: continue
-                    if 'new_data' in e:
-                        out.write(e['new_data'])
-                    else:
-                        f.seek(data_start + e['offset'])
-                        out.write(f.read(e['size']))
-
-        os.replace(tmp_asar, asar_path)
-        patched = True
-        break
-    except Exception as ex:
-        if attempt == max_retries - 1:
-            print(f"Error during patching: {ex}", file=sys.stderr)
-            sys.exit(1)
-        time.sleep(0.5)
-
-if not patched:
-    sys.exit(1)
-EOF
+    local source_asar="$ASAR_PATH"
+    [ -f "$BACKUP_ASAR" ] && source_asar="$BACKUP_ASAR"
+    asar_patch_helper "inject" "$source_asar" "$ASAR_PATH" "$patch_file" "$main_patch_file"
 
     log "In-place ASAR hot patch applied successfully!"
 

@@ -147,8 +147,9 @@ def load_suite(tier=None):
     import test_integration
     import test_scenarios
     import test_tier5_adversarial
+    import test_v236_upgrades
 
-    modules = [test_engine, test_asar, test_integration, test_scenarios, test_tier5_adversarial]
+    modules = [test_engine, test_asar, test_integration, test_scenarios, test_tier5_adversarial, test_v236_upgrades]
     loader = unittest.TestLoader()
     full_suite = unittest.TestSuite()
 

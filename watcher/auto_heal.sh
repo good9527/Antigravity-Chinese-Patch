@@ -7,6 +7,7 @@ set -e
 PATCH_DIR="$HOME/.antigravity-chinese-patch"
 LOG_FILE="/tmp/antigravity_patch_autoheal.log"
 MARKER="// Antigravity Chinese Localization Patch"
+MAIN_MARKER="// Antigravity Chinese Localization Main-Process Patch"
 
 log() {
     local msg="[$(date '+%Y-%m-%d %H:%M:%S')] [AutoHeal] $*"
@@ -38,36 +39,47 @@ if [ -z "$ASAR_PATH" ] || [ ! -f "$ASAR_PATH" ]; then
     exit 0
 fi
 
-# 2. Check if already patched
-if grep -q "$MARKER" "$ASAR_PATH" 2>/dev/null; then
+# 2. Resolve cached patch files & check if both markers are present
+PRELOAD_PATCH="$PATCH_DIR/preload.js"
+MAIN_PATCH="$PATCH_DIR/main-patch.js"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ ! -f "$PRELOAD_PATCH" ] && [ -f "$SCRIPT_DIR/../dist/preload.js" ]; then
+    PRELOAD_PATCH="$SCRIPT_DIR/../dist/preload.js"
+fi
+if [ ! -f "$MAIN_PATCH" ] && [ -f "$SCRIPT_DIR/../dist/main-patch.js" ]; then
+    MAIN_PATCH="$SCRIPT_DIR/../dist/main-patch.js"
+fi
+
+HAS_PRELOAD=false
+HAS_MAIN=true
+grep -q "$MARKER" "$ASAR_PATH" 2>/dev/null && HAS_PRELOAD=true
+if [ -f "$MAIN_PATCH" ]; then
+    HAS_MAIN=false
+    grep -q "$MAIN_MARKER" "$ASAR_PATH" 2>/dev/null && HAS_MAIN=true
+fi
+
+if [ "$HAS_PRELOAD" = true ] && [ "$HAS_MAIN" = true ]; then
     log "app.asar is already patched. Nothing to do."
     exit 0
 fi
 
-log "Unpatched official Google update detected at $ASAR_PATH! Re-applying Chinese patch..."
+log "Unpatched or partial official Google update detected at $ASAR_PATH! Re-applying Chinese patch..."
 
-# 3. Locate cached patch code
-PRELOAD_PATCH="$PATCH_DIR/preload.js"
-if [ ! -f "$PRELOAD_PATCH" ]; then
-    # Fallback to local script relative dist/preload.js if running from git clone
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [ -f "$SCRIPT_DIR/../dist/preload.js" ]; then
-        PRELOAD_PATCH="$SCRIPT_DIR/../dist/preload.js"
-    fi
-fi
-
+# 3. Validate cached patch code
 if [ ! -f "$PRELOAD_PATCH" ]; then
     log "Error: Cached patch file not found ($PRELOAD_PATCH)."
     exit 1
 fi
 
 # 4. In-Place Python 3 ASAR Injection (Zero Process Disruption, Atomic Swap, Retry Loop)
-python3 - "$ASAR_PATH" "$PRELOAD_PATCH" << 'EOF'
+python3 - "$ASAR_PATH" "$PRELOAD_PATCH" "$MAIN_PATCH" << 'EOF'
 import sys, os, json, struct, time
 
 asar_path = sys.argv[1]
 patch_path = sys.argv[2]
+main_patch_path = sys.argv[3] if len(sys.argv) > 3 else ""
 marker = "// Antigravity Chinese Localization Patch"
+main_marker = "// Antigravity Chinese Localization Main-Process Patch"
 
 try:
     with open(patch_path, 'r', encoding='utf-8') as pf:
@@ -77,9 +89,25 @@ try:
         patch_code = patch_full[patch_full.index(marker):]
     else:
         patch_code = patch_full
+
+    main_patch_code = ""
+    if main_patch_path and os.path.exists(main_patch_path):
+        with open(main_patch_path, 'r', encoding='utf-8') as mf:
+            m_full = mf.read()
+        main_patch_code = m_full[m_full.index(main_marker):] if main_marker in m_full else m_full
 except Exception as e:
     print(f"Error reading patch code: {e}", file=sys.stderr)
     sys.exit(1)
+
+def patch_entry(f, data_start, entry, m_str, code_str):
+    f.seek(data_start + entry['offset'])
+    old_txt = f.read(entry['size']).decode('utf-8', errors='ignore')
+    if m_str in old_txt:
+        old_txt = old_txt.split(m_str)[0].rstrip()
+    new_bytes = (old_txt + '\n\n' + code_str).encode('utf-8')
+    entry['new_data'] = new_bytes
+    entry['node']['size'] = len(new_bytes)
+    entry['node'].pop('integrity', None)
 
 max_retries = 5
 success = False
@@ -121,17 +149,12 @@ for attempt in range(max_retries):
                 print("Error: dist/preload.js not found in ASAR", file=sys.stderr)
                 sys.exit(1)
 
-            f.seek(data_start + preload_entry['offset'])
-            old_preload = f.read(preload_entry['size']).decode('utf-8', errors='ignore')
-            if marker in old_preload:
-                old_preload = old_preload.split(marker)[0].rstrip()
+            patch_entry(f, data_start, preload_entry, marker, patch_code)
 
-            new_preload = (old_preload + '\n\n' + patch_code).encode('utf-8')
-            preload_entry['new_data'] = new_preload
-            preload_entry['node']['size'] = len(new_preload)
-
-            if 'integrity' in preload_entry['node']:
-                del preload_entry['node']['integrity']
+            if main_patch_code:
+                main_entry = next((e for e in entries if e['path'] in ('dist/main.js', 'dist\\main.js') or e['path'].endswith('/dist/main.js')), None)
+                if main_entry:
+                    patch_entry(f, data_start, main_entry, main_marker, main_patch_code)
 
             entries.sort(key=lambda e: e['offset'])
             cur_offset = 0

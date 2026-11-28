@@ -54,7 +54,7 @@ new_entries = {
 }
 
 for k, v in new_entries.items():
-    dictionary[k] = v
+    dictionary.setdefault(k, v)
 
 print(f"Total dictionary entries: {len(dictionary)}")
 

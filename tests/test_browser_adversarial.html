@@ -285,6 +285,44 @@ function cancelTask() {
       assert(shadowBadge.textContent.trim() === '已修改文件 7', `ADV-6.3: Shadow DOM dynamic counter translated ("${shadowBadge.textContent.trim()}")`);
 
       // -----------------------------------------------------------------------
+      // ADVERSARIAL TEST 7: Antigravity 2.36.0 Live UI, Tailwind Card, File Tree & Split Text Nodes
+      // -----------------------------------------------------------------------
+      log('\n--- ADV-7: Antigravity 2.36.0 Live UI, Tailwind Card & Split Nodes ---');
+      const v236Root = document.createElement('div');
+      v236Root.innerHTML = `
+        <div class="group/terminal-card mt-0.5 flex flex-col">
+          <button id="adv7-run">Approve &amp; run</button>
+          <span id="adv7-work-dir">Working directory:</span>
+        </div>
+        <div data-testid="user-message-content" id="adv7-user-msg">Please Delete Conversation and Open Settings</div>
+        <div class="file-tree-row">
+          <div data-testid="file-tree-node-icon"></div>
+          <div id="adv7-file-name">Settings</div>
+        </div>
+        <span id="adv7-status">Working · 12s</span>
+        <span id="adv7-thinking">Thinking (8s)…</span>
+        <span id="adv7-quota">2d 5h 10m left</span>
+        <span id="adv7-changes">3 Files With Changes</span>
+      `;
+      const splitSpan = document.createElement('span');
+      splitSpan.id = 'adv7-split';
+      splitSpan.appendChild(document.createTextNode('Thought for '));
+      splitSpan.appendChild(document.createTextNode('5'));
+      splitSpan.appendChild(document.createTextNode('s'));
+      v236Root.appendChild(splitSpan);
+      sandbox.appendChild(v236Root);
+      await sleep(40);
+
+      assert(document.getElementById('adv7-run').textContent.trim() === '批准并运行', `ADV-7.1: group/terminal-card button translated ("${document.getElementById('adv7-run').textContent.trim()}")`);
+      assert(document.getElementById('adv7-user-msg').textContent === 'Please Delete Conversation and Open Settings', 'ADV-7.2: user-message-content protected from translation');
+      assert(document.getElementById('adv7-file-name').textContent === 'Settings', 'ADV-7.3: file-tree filename sibling to file-tree-node-icon protected');
+      assert(document.getElementById('adv7-status').textContent === '处理中 · 12秒', `ADV-7.4: Middot status translated ("${document.getElementById('adv7-status').textContent}")`);
+      assert(document.getElementById('adv7-thinking').textContent === '思考中 (8秒)…', `ADV-7.5: Ellipsis thinking timer translated ("${document.getElementById('adv7-thinking').textContent}")`);
+      assert(document.getElementById('adv7-quota').textContent === '剩余 2天 5小时 10分钟', `ADV-7.6: Quota countdown translated ("${document.getElementById('adv7-quota').textContent}")`);
+      assert(document.getElementById('adv7-changes').textContent === '3 个文件有更改', `ADV-7.7: Files With Changes counter translated ("${document.getElementById('adv7-changes').textContent}")`);
+      assert(splitSpan.childNodes.length === 3 && splitSpan.textContent === '思考中 (5秒)', `ADV-7.8: React split Text nodes translated in-place ("${splitSpan.textContent}", nodes=${splitSpan.childNodes.length})`);
+
+      // -----------------------------------------------------------------------
       // TEST SUITE SUMMARY
       // -----------------------------------------------------------------------
       log('\n======================================================================');

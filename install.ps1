@@ -24,8 +24,10 @@ $repoOwner = "good9527"
 $repoName = "Antigravity-Chinese-Patch"
 $cacheDir = Join-Path $env:APPDATA "AntigravityChinesePatch"
 $cachedPreload = Join-Path $cacheDir "preload.js"
+$cachedMainPatch = Join-Path $cacheDir "main-patch.js"
 $cachedWatcher = Join-Path $cacheDir "watcher.ps1"
 $patchMarker = "// Antigravity Chinese Localization Patch"
+$mainPatchMarker = "// Antigravity Chinese Localization Main-Process Patch"
 $taskName = "AntigravityChinesePatchWatcher"
 $regRunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $regRunName = "AntigravityChinesePatchAutoHeal"
@@ -202,8 +204,29 @@ public class UniversalAsarEngine {
         public byte[] OverriddenData;
     }
 
-    public static bool InjectPreload(string inputAsar, string outputAsar, string patchCode) {
-        byte[] asarBytes = File.ReadAllBytes(inputAsar);
+    private static void PatchEntry(byte[] asarBytes, long dataStart, FileEntry entry, string marker, string patchCode, bool stripOnly) {
+        if (entry == null) return;
+        byte[] oldBytes = new byte[entry.Size];
+        Array.Copy(asarBytes, dataStart + entry.OldOffset, oldBytes, 0, (int)entry.Size);
+        string oldContent = Encoding.UTF8.GetString(oldBytes);
+
+        int markerIdx = oldContent.IndexOf(marker);
+        if (markerIdx >= 0) {
+            oldContent = oldContent.Substring(0, markerIdx).TrimEnd();
+        }
+
+        string newContent = stripOnly ? oldContent : (oldContent + "\r\n\r\n" + patchCode);
+        byte[] newBytes = Encoding.UTF8.GetBytes(newContent);
+        entry.OverriddenData = newBytes;
+        entry.Size = newBytes.Length;
+        entry.Node["size"] = (double)entry.Size;
+
+        if (entry.Node.ContainsKey("integrity")) {
+            entry.Node.Remove("integrity");
+        }
+    }
+
+    private static void WritePatchedAsar(BinaryWriter bw, byte[] asarBytes, string preloadPatchCode, string mainPatchCode, bool stripOnly) {
         if (asarBytes.Length < 16) throw new Exception("ASAR file too small");
         uint magic = BitConverter.ToUInt32(asarBytes, 0);
         if (magic != 4) throw new Exception("Invalid ASAR magic number");
@@ -220,24 +243,13 @@ public class UniversalAsarEngine {
         FileEntry preloadEntry = allEntries.Find(e => e.Path.EndsWith("dist/preload.js") || e.Path.EndsWith("dist\\preload.js"));
         if (preloadEntry == null) throw new Exception("dist/preload.js not found in app.asar");
 
-        byte[] oldPreloadBytes = new byte[preloadEntry.Size];
-        Array.Copy(asarBytes, dataStart + preloadEntry.OldOffset, oldPreloadBytes, 0, (int)preloadEntry.Size);
-        string oldPreload = Encoding.UTF8.GetString(oldPreloadBytes);
+        PatchEntry(asarBytes, dataStart, preloadEntry, "// Antigravity Chinese Localization Patch", preloadPatchCode, stripOnly);
 
-        string patchMarker = "// Antigravity Chinese Localization Patch";
-        int markerIdx = oldPreload.IndexOf(patchMarker);
-        if (markerIdx >= 0) {
-            oldPreload = oldPreload.Substring(0, markerIdx).TrimEnd();
-        }
-
-        string newPreload = oldPreload + "\r\n\r\n" + patchCode;
-        byte[] newPreloadBytes = Encoding.UTF8.GetBytes(newPreload);
-        preloadEntry.OverriddenData = newPreloadBytes;
-        preloadEntry.Size = newPreloadBytes.Length;
-        preloadEntry.Node["size"] = (double)preloadEntry.Size;
-        
-        if (preloadEntry.Node.ContainsKey("integrity")) {
-            preloadEntry.Node.Remove("integrity");
+        if (stripOnly || !string.IsNullOrEmpty(mainPatchCode)) {
+            FileEntry mainEntry = allEntries.Find(e => e.Path.Equals("dist/main.js") || e.Path.Equals("dist\\main.js") || e.Path.EndsWith("/dist/main.js") || e.Path.EndsWith("\\dist\\main.js"));
+            if (mainEntry != null) {
+                PatchEntry(asarBytes, dataStart, mainEntry, "// Antigravity Chinese Localization Main-Process Patch", mainPatchCode, stripOnly);
+            }
         }
 
         allEntries.Sort((a, b) => a.OldOffset.CompareTo(b.OldOffset));
@@ -254,107 +266,81 @@ public class UniversalAsarEngine {
         uint padding = (4 - (newJsonSize % 4)) % 4;
         uint headerPayload = newJsonSize + padding;
 
+        bw.Write((uint)4);
+        bw.Write((uint)(headerPayload + 8));
+        bw.Write((uint)(headerPayload + 4));
+        bw.Write((uint)newJsonSize);
+        bw.Write(newJsonBytes);
+        for (int i = 0; i < (int)padding; i++) {
+            bw.Write((byte)0);
+        }
+
+        foreach (var entry in allEntries) {
+            if (entry.IsUnpacked) continue;
+            if (entry.OverriddenData != null) {
+                bw.Write(entry.OverriddenData);
+            } else {
+                bw.Write(asarBytes, (int)(dataStart + entry.OldOffset), (int)entry.Size);
+            }
+        }
+    }
+
+    private static byte[] ReadAsarShared(string path) {
+        using (var fsIn = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+            byte[] buf = new byte[fsIn.Length];
+            int totalRead = 0;
+            while (totalRead < buf.Length) {
+                int r = fsIn.Read(buf, totalRead, buf.Length - totalRead);
+                if (r <= 0) break;
+                totalRead += r;
+            }
+            return buf;
+        }
+    }
+
+    public static bool InjectPreload(string inputAsar, string outputAsar, string patchCode) {
+        return InjectAll(inputAsar, outputAsar, patchCode, null);
+    }
+
+    public static bool InjectPreloadInPlace(string targetAsar, string patchCode) {
+        return InjectAllInPlace(targetAsar, patchCode, null);
+    }
+
+    public static bool InjectAll(string inputAsar, string outputAsar, string preloadPatchCode, string mainPatchCode) {
+        byte[] asarBytes = File.ReadAllBytes(inputAsar);
         using (var fsOut = File.Create(outputAsar))
         using (var bw = new BinaryWriter(fsOut)) {
-            bw.Write((uint)4);
-            bw.Write((uint)(headerPayload + 8));
-            bw.Write((uint)(headerPayload + 4));
-            bw.Write((uint)newJsonSize);
-            bw.Write(newJsonBytes);
-            for (int i = 0; i < (int)padding; i++) {
-                bw.Write((byte)0);
-            }
+            WritePatchedAsar(bw, asarBytes, preloadPatchCode, mainPatchCode, false);
+        }
+        return true;
+    }
 
-            foreach (var entry in allEntries) {
-                if (entry.IsUnpacked) continue;
-                if (entry.OverriddenData != null) {
-                    bw.Write(entry.OverriddenData);
-                } else {
-                    bw.Write(asarBytes, (int)(dataStart + entry.OldOffset), (int)entry.Size);
-                }
+    public static bool InjectAllInPlace(string targetAsar, string preloadPatchCode, string mainPatchCode) {
+        byte[] asarBytes = ReadAsarShared(targetAsar);
+        using (var fsOut = new FileStream(targetAsar, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {
+            fsOut.SetLength(0);
+            using (var bw = new BinaryWriter(fsOut)) {
+                WritePatchedAsar(bw, asarBytes, preloadPatchCode, mainPatchCode, false);
             }
         }
         return true;
     }
 
-    public static bool InjectPreloadInPlace(string targetAsar, string patchCode) {
-        byte[] asarBytes;
-        using (var fsIn = new FileStream(targetAsar, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
-            asarBytes = new byte[fsIn.Length];
-            int totalRead = 0;
-            while (totalRead < asarBytes.Length) {
-                int r = fsIn.Read(asarBytes, totalRead, asarBytes.Length - totalRead);
-                if (r <= 0) break;
-                totalRead += r;
-            }
+    public static bool StripAll(string inputAsar, string outputAsar) {
+        byte[] asarBytes = File.ReadAllBytes(inputAsar);
+        using (var fsOut = File.Create(outputAsar))
+        using (var bw = new BinaryWriter(fsOut)) {
+            WritePatchedAsar(bw, asarBytes, null, null, true);
         }
+        return true;
+    }
 
-        uint u2 = BitConverter.ToUInt32(asarBytes, 4);
-        uint jsonSize = BitConverter.ToUInt32(asarBytes, 12);
-        long dataStart = 8 + u2;
-
-        string headerJson = Encoding.UTF8.GetString(asarBytes, 16, (int)jsonSize);
-        var root = (Dictionary<string, object>)SimpleJson.Parse(headerJson);
-        var allEntries = new List<FileEntry>();
-        Collect((Dictionary<string, object>)root["files"], "", allEntries);
-
-        FileEntry preloadEntry = allEntries.Find(e => e.Path.EndsWith("dist/preload.js") || e.Path.EndsWith("dist\\preload.js"));
-        if (preloadEntry == null) throw new Exception("dist/preload.js not found in app.asar");
-
-        byte[] oldPreloadBytes = new byte[preloadEntry.Size];
-        Array.Copy(asarBytes, dataStart + preloadEntry.OldOffset, oldPreloadBytes, 0, (int)preloadEntry.Size);
-        string oldPreload = Encoding.UTF8.GetString(oldPreloadBytes);
-
-        string patchMarker = "// Antigravity Chinese Localization Patch";
-        int markerIdx = oldPreload.IndexOf(patchMarker);
-        if (markerIdx >= 0) {
-            oldPreload = oldPreload.Substring(0, markerIdx).TrimEnd();
-        }
-
-        string newPreload = oldPreload + "\r\n\r\n" + patchCode;
-        byte[] newPreloadBytes = Encoding.UTF8.GetBytes(newPreload);
-        preloadEntry.OverriddenData = newPreloadBytes;
-        preloadEntry.Size = newPreloadBytes.Length;
-        preloadEntry.Node["size"] = (double)preloadEntry.Size;
-        
-        if (preloadEntry.Node.ContainsKey("integrity")) {
-            preloadEntry.Node.Remove("integrity");
-        }
-
-        allEntries.Sort((a, b) => a.OldOffset.CompareTo(b.OldOffset));
-        long currentOffset = 0;
-        foreach (var entry in allEntries) {
-            if (entry.IsUnpacked) continue;
-            entry.Node["offset"] = currentOffset.ToString();
-            currentOffset += entry.Size;
-        }
-
-        string newJsonStr = SimpleJson.Serialize(root);
-        byte[] newJsonBytes = Encoding.UTF8.GetBytes(newJsonStr);
-        uint newJsonSize = (uint)newJsonBytes.Length;
-        uint padding = (4 - (newJsonSize % 4)) % 4;
-        uint headerPayload = newJsonSize + padding;
-
+    public static bool StripAllInPlace(string targetAsar) {
+        byte[] asarBytes = ReadAsarShared(targetAsar);
         using (var fsOut = new FileStream(targetAsar, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {
             fsOut.SetLength(0);
             using (var bw = new BinaryWriter(fsOut)) {
-                bw.Write((uint)4);
-                bw.Write((uint)(headerPayload + 8));
-                bw.Write((uint)(headerPayload + 4));
-                bw.Write((uint)newJsonSize);
-                bw.Write(newJsonBytes);
-                for (int i = 0; i < (int)padding; i++) {
-                    bw.Write((byte)0);
-                }
-
-                foreach (var entry in allEntries) {
-                    if (entry.IsUnpacked) continue;
-                    if (entry.OverriddenData != null) {
-                        bw.Write(entry.OverriddenData);
-                    } else {
-                        bw.Write(asarBytes, (int)(dataStart + entry.OldOffset), (int)entry.Size);
-                    }
-                }
+                WritePatchedAsar(bw, asarBytes, null, null, true);
             }
         }
         return true;
@@ -473,24 +459,34 @@ Function Find-AntigravityPath {
 }
 
 # 5. Offline Cache Synchronizer
-Function Sync-OfflineCache($preloadSourcePath) {
+Function Sync-OfflineCache($preloadSourcePath, $mainPatchSourcePath = $null, $watcherSourcePath = $null) {
     if (-not (Test-Path $cacheDir)) {
         New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
     }
 
-    if ($preloadSourcePath -and (Test-Path $preloadSourcePath)) {
+    if ($preloadSourcePath -and (Test-Path $preloadSourcePath) -and ($preloadSourcePath -ne $cachedPreload)) {
         Copy-Item -Path $preloadSourcePath -Destination $cachedPreload -Force
     }
 
-    # Cache watcher.ps1
-    $watcherSrc = $null
-    if ($scriptDir -and (Test-Path (Join-Path $scriptDir "watcher\watcher.ps1"))) {
-        $watcherSrc = Join-Path $scriptDir "watcher\watcher.ps1"
-    } elseif ($scriptDir -and (Test-Path (Join-Path $scriptDir "watcher.ps1"))) {
-        $watcherSrc = Join-Path $scriptDir "watcher.ps1"
+    $mainSrc = $mainPatchSourcePath
+    if (-not $mainSrc -and $scriptDir -and (Test-Path (Join-Path $scriptDir "dist\main-patch.js"))) {
+        $mainSrc = Join-Path $scriptDir "dist\main-patch.js"
+    }
+    if ($mainSrc -and (Test-Path $mainSrc) -and ($mainSrc -ne $cachedMainPatch)) {
+        Copy-Item -Path $mainSrc -Destination $cachedMainPatch -Force
     }
 
-    if ($watcherSrc -and (Test-Path $watcherSrc)) {
+    # Cache watcher.ps1
+    $watcherSrc = $watcherSourcePath
+    if (-not $watcherSrc) {
+        if ($scriptDir -and (Test-Path (Join-Path $scriptDir "watcher\watcher.ps1"))) {
+            $watcherSrc = Join-Path $scriptDir "watcher\watcher.ps1"
+        } elseif ($scriptDir -and (Test-Path (Join-Path $scriptDir "watcher.ps1"))) {
+            $watcherSrc = Join-Path $scriptDir "watcher.ps1"
+        }
+    }
+
+    if ($watcherSrc -and (Test-Path $watcherSrc) -and ($watcherSrc -ne $cachedWatcher)) {
         Copy-Item -Path $watcherSrc -Destination $cachedWatcher -Force
     }
 }
@@ -546,15 +542,19 @@ End If
 
         Write-Msg "Auto-healing daemon enabled (Triple-Layer Silent Autostart: Task + Registry + Startup Folder)." "Green"
 
-        # Immediately spawn active background watcher process if not currently running
+        # Restart background watcher process so any updated watcher.ps1/cache takes effect immediately
         try {
-            $runningWatcher = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { 
+            $runningWatchers = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { 
                 ($_.CommandLine -like "*$cachedWatcher*" -or $_.CommandLine -like "*watcher.ps1*") -and $_.ProcessId -ne $PID 
             }
-            if (-not $runningWatcher) {
-                Start-Process -FilePath "powershell.exe" -ArgumentList "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$cachedWatcher`"" -WindowStyle Hidden
-                Write-Msg "Active background watcher process spawned (<10ms)." "Green"
+            if ($runningWatchers) {
+                foreach ($rw in $runningWatchers) {
+                    Stop-Process -Id $rw.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+                Start-Sleep -Milliseconds 150
             }
+            Start-Process -FilePath "powershell.exe" -ArgumentList "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$cachedWatcher`"" -WindowStyle Hidden
+            Write-Msg "Active background watcher process started (<10ms)." "Green"
         } catch {}
 
         # Configure launcher pre-check hook if launcher script exists
@@ -665,13 +665,17 @@ Function Invoke-RestoreBackup {
     $asar = Join-Path $progDir "resources\app.asar"
     $bak = Join-Path $progDir "resources\app.asar.bak"
 
-    if (-not (Test-Path $bak)) {
-        Write-Error "Backup file 'app.asar.bak' not found. Cannot restore."
+    if (Test-Path $bak) {
+        Write-Msg "Restoring official Google binary from backup..." "Yellow"
+        Copy-Item -Path $bak -Destination $asar -Force
+        Write-Msg "Successfully restored pristine official client binary!" "Green"
+    } elseif (Test-Path $asar) {
+        Write-Msg "Backup not found; cleanly stripping injected localization markers in-place..." "Yellow"
+        [UniversalAsarEngine]::StripAllInPlace($asar) | Out-Null
+        Write-Msg "Successfully stripped localization patches from client binary!" "Green"
+    } else {
+        Write-Error "Backup file 'app.asar.bak' and active 'app.asar' not found. Cannot restore."
     }
-
-    Write-Msg "Restoring official Google binary from backup..." "Yellow"
-    Copy-Item -Path $bak -Destination $asar -Force
-    Write-Msg "Successfully restored pristine official client binary!" "Green"
 }
 
 # 9. Action: Uninstall
@@ -708,10 +712,10 @@ Function Invoke-InstallPatch {
 
     Write-Msg "Target directory: $progDir" "Green"
 
-    # Step 1: Backup handling
+    # Step 1: Backup handling (recover pristine unpatched backup even if previously patched without .bak)
     $isPatched = $false
     try {
-        if (Select-String -Path $originalAsar -Pattern $patchMarker -Quiet) {
+        if (Select-String -Path $originalAsar -Pattern $patchMarker -SimpleMatch -Quiet) {
             $isPatched = $true
         }
     } catch {}
@@ -721,34 +725,49 @@ Function Invoke-InstallPatch {
         Copy-Item -Path $originalAsar -Destination $backupAsar -Force
     } else {
         if (-not (Test-Path $backupAsar)) {
-            Write-Msg "Creating backup of current client..." "Yellow"
-            Copy-Item -Path $originalAsar -Destination $backupAsar -Force
+            Write-Msg "Extracting pristine unpatched backup (app.asar.bak)..." "Yellow"
+            [UniversalAsarEngine]::StripAll($originalAsar, $backupAsar) | Out-Null
         } else {
             Write-Msg "Backup file app.asar.bak is verified." "Green"
         }
     }
 
-    # Step 2: Resolve patch code (Local file -> Cache -> CDN Waterfall)
+    # Step 2: Resolve patch code (Local package -> Latest CDN -> Offline Cache Fallback)
     $preloadCode = $null
+    $mainPatchCode = $null
     $localDist = if ($scriptDir) { Join-Path $scriptDir "dist\preload.js" } else { $null }
-    
+    $localMain = if ($scriptDir) { Join-Path $scriptDir "dist\main-patch.js" } else { $null }
+
     if ($localDist -and (Test-Path $localDist)) {
         Write-Msg "Loading patch engine from local package..." "Green"
         $preloadCode = Get-Content -Path $localDist -Raw -Encoding UTF8
-        Sync-OfflineCache $localDist
-    } elseif (Test-Path $cachedPreload) {
-        Write-Msg "Loading patch engine from offline cache..." "Green"
-        $preloadCode = Get-Content -Path $cachedPreload -Raw -Encoding UTF8
+        if ($localMain -and (Test-Path $localMain)) {
+            $mainPatchCode = Get-Content -Path $localMain -Raw -Encoding UTF8
+        }
+        Sync-OfflineCache $localDist $localMain $null
     } else {
-        # Download from CDN
+        # Always attempt CDN first in remote mode so re-running installer upgrades stale cache
         $tempDir = Join-Path $env:TEMP ("antigravity_dl_" + (Get-Date).Ticks)
         New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
         $dlPreload = Join-Path $tempDir "preload.js"
+        $dlMain = Join-Path $tempDir "main-patch.js"
+        $dlWatcher = Join-Path $tempDir "watcher.ps1"
         Write-Msg "Downloading latest Chinese localization patch via CDN..." "Green"
         $dlOk = Get-CdnFile "dist/preload.js" $dlPreload
         if ($dlOk) {
             $preloadCode = Get-Content -Path $dlPreload -Raw -Encoding UTF8
-            Sync-OfflineCache $dlPreload
+            $dlMainOk = Get-CdnFile "dist/main-patch.js" $dlMain
+            if ($dlMainOk) {
+                $mainPatchCode = Get-Content -Path $dlMain -Raw -Encoding UTF8
+            }
+            $dlWatchOk = Get-CdnFile "watcher/watcher.ps1" $dlWatcher
+            Sync-OfflineCache $dlPreload $(if ($dlMainOk) { $dlMain } else { $null }) $(if ($dlWatchOk) { $dlWatcher } else { $null })
+        } elseif (Test-Path $cachedPreload) {
+            Write-Msg "CDN unreachable. Falling back to offline cache..." "Yellow"
+            $preloadCode = Get-Content -Path $cachedPreload -Raw -Encoding UTF8
+            if (Test-Path $cachedMainPatch) {
+                $mainPatchCode = Get-Content -Path $cachedMainPatch -Raw -Encoding UTF8
+            }
         }
         Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
     }
@@ -757,9 +776,14 @@ Function Invoke-InstallPatch {
         Write-Error "Failed to obtain localization patch engine. Please check your network connection."
     }
 
-    # Extract patch body starting from marker
+    # Extract patch bodies starting from markers
     $markerIdx = $preloadCode.IndexOf($patchMarker)
     $patchSnippet = if ($markerIdx -ge 0) { $preloadCode.Substring($markerIdx) } else { $preloadCode }
+    $mainSnippet = $null
+    if ($mainPatchCode) {
+        $mIdx = $mainPatchCode.IndexOf($mainPatchMarker)
+        $mainSnippet = if ($mIdx -ge 0) { $mainPatchCode.Substring($mIdx) } else { $mainPatchCode }
+    }
 
     # Step 3: Fast Native In-Place ASAR Injection (<50ms, Zero Session Disruption)
     Write-Msg "Applying zero-disruption in-place ASAR injection..." "Green"
@@ -771,7 +795,7 @@ Function Invoke-InstallPatch {
     for ($i = 1; $i -le $maxRetries; $i++) {
         # Method 1: Direct in-place stream write (works even while Antigravity is open!)
         try {
-            $patchedOk = [UniversalAsarEngine]::InjectPreloadInPlace($originalAsar, $patchSnippet)
+            $patchedOk = [UniversalAsarEngine]::InjectAllInPlace($originalAsar, $patchSnippet, $mainSnippet)
             if ($patchedOk) {
                 Write-Msg "In-place ASAR stream injection succeeded (<50ms)!" "Green"
                 break
@@ -782,7 +806,7 @@ Function Invoke-InstallPatch {
 
         # Method 2: Atomic temp file replacement fallback
         try {
-            [UniversalAsarEngine]::InjectPreload($sourceAsar, $tempPatched, $patchSnippet) | Out-Null
+            [UniversalAsarEngine]::InjectAll($sourceAsar, $tempPatched, $patchSnippet, $mainSnippet) | Out-Null
             Copy-Item -Path $tempPatched -Destination $originalAsar -Force
             $patchedOk = $true
             break

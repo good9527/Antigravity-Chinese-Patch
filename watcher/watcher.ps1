@@ -20,12 +20,14 @@ $ErrorActionPreference = "SilentlyContinue"
 # 1. Constants and Cache Paths
 $cacheDir = Join-Path $env:APPDATA "AntigravityChinesePatch"
 $cachedPreload = Join-Path $cacheDir "preload.js"
+$cachedMainPatch = Join-Path $cacheDir "main-patch.js"
 $cachedWatcher = Join-Path $cacheDir "watcher.ps1"
 $logFile = Join-Path $cacheDir "watcher.log"
 $taskName = "AntigravityChinesePatchWatcher"
 $regRunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $regRunName = "AntigravityChinesePatchAutoHeal"
 $patchMarker = "// Antigravity Chinese Localization Patch"
+$mainPatchMarker = "// Antigravity Chinese Localization Main-Process Patch"
 
 Function Write-Log {
     param([string]$Message, [string]$Level = "INFO")
@@ -246,8 +248,30 @@ public class UniversalAsarEngine {
         public byte[] OverriddenData;
     }
 
-    public static bool InjectPreload(string inputAsar, string outputAsar, string patchCode) {
-        byte[] asarBytes = File.ReadAllBytes(inputAsar);
+    private static void PatchEntry(byte[] asarBytes, long dataStart, FileEntry entry, string marker, string patchCode) {
+        if (entry == null || string.IsNullOrEmpty(patchCode)) return;
+        byte[] oldBytes = new byte[entry.Size];
+        Array.Copy(asarBytes, dataStart + entry.OldOffset, oldBytes, 0, (int)entry.Size);
+        string oldContent = Encoding.UTF8.GetString(oldBytes);
+
+        int markerIdx = oldContent.IndexOf(marker);
+        if (markerIdx >= 0) {
+            oldContent = oldContent.Substring(0, markerIdx).TrimEnd();
+        }
+
+        string newContent = oldContent + "\r\n\r\n" + patchCode;
+        byte[] newBytes = Encoding.UTF8.GetBytes(newContent);
+        entry.OverriddenData = newBytes;
+        entry.Size = newBytes.Length;
+        entry.Node["size"] = (double)entry.Size;
+
+        if (entry.Node.ContainsKey("integrity")) {
+            entry.Node.Remove("integrity");
+        }
+    }
+
+    private static void WritePatchedAsar(BinaryWriter bw, byte[] asarBytes, string preloadPatchCode, string mainPatchCode) {
+        if (asarBytes.Length < 16) throw new Exception("ASAR file too small");
         uint u2 = BitConverter.ToUInt32(asarBytes, 4);
         uint jsonSize = BitConverter.ToUInt32(asarBytes, 12);
         long dataStart = 8 + u2;
@@ -260,24 +284,13 @@ public class UniversalAsarEngine {
         FileEntry preloadEntry = allEntries.Find(e => e.Path.EndsWith("dist/preload.js") || e.Path.EndsWith("dist\\preload.js"));
         if (preloadEntry == null) throw new Exception("dist/preload.js not found in app.asar");
 
-        byte[] oldPreloadBytes = new byte[preloadEntry.Size];
-        Array.Copy(asarBytes, dataStart + preloadEntry.OldOffset, oldPreloadBytes, 0, (int)preloadEntry.Size);
-        string oldPreload = Encoding.UTF8.GetString(oldPreloadBytes);
+        PatchEntry(asarBytes, dataStart, preloadEntry, "// Antigravity Chinese Localization Patch", preloadPatchCode);
 
-        string patchMarker = "// Antigravity Chinese Localization Patch";
-        int markerIdx = oldPreload.IndexOf(patchMarker);
-        if (markerIdx >= 0) {
-            oldPreload = oldPreload.Substring(0, markerIdx).TrimEnd();
-        }
-
-        string newPreload = oldPreload + "\r\n\r\n" + patchCode;
-        byte[] newPreloadBytes = Encoding.UTF8.GetBytes(newPreload);
-        preloadEntry.OverriddenData = newPreloadBytes;
-        preloadEntry.Size = newPreloadBytes.Length;
-        preloadEntry.Node["size"] = (double)preloadEntry.Size;
-        
-        if (preloadEntry.Node.ContainsKey("integrity")) {
-            preloadEntry.Node.Remove("integrity");
+        if (!string.IsNullOrEmpty(mainPatchCode)) {
+            FileEntry mainEntry = allEntries.Find(e => e.Path.Equals("dist/main.js") || e.Path.Equals("dist\\main.js") || e.Path.EndsWith("/dist/main.js") || e.Path.EndsWith("\\dist\\main.js"));
+            if (mainEntry != null) {
+                PatchEntry(asarBytes, dataStart, mainEntry, "// Antigravity Chinese Localization Main-Process Patch", mainPatchCode);
+            }
         }
 
         allEntries.Sort((a, b) => a.OldOffset.CompareTo(b.OldOffset));
@@ -294,30 +307,43 @@ public class UniversalAsarEngine {
         uint padding = (4 - (newJsonSize % 4)) % 4;
         uint headerPayload = newJsonSize + padding;
 
+        bw.Write((uint)4);
+        bw.Write((uint)(headerPayload + 8));
+        bw.Write((uint)(headerPayload + 4));
+        bw.Write((uint)newJsonSize);
+        bw.Write(newJsonBytes);
+        for (int i = 0; i < (int)padding; i++) {
+            bw.Write((byte)0);
+        }
+
+        foreach (var entry in allEntries) {
+            if (entry.IsUnpacked) continue;
+            if (entry.OverriddenData != null) {
+                bw.Write(entry.OverriddenData);
+            } else {
+                bw.Write(asarBytes, (int)(dataStart + entry.OldOffset), (int)entry.Size);
+            }
+        }
+    }
+
+    public static bool InjectPreload(string inputAsar, string outputAsar, string patchCode) {
+        return InjectAll(inputAsar, outputAsar, patchCode, null);
+    }
+
+    public static bool InjectPreloadInPlace(string targetAsar, string patchCode) {
+        return InjectAllInPlace(targetAsar, patchCode, null);
+    }
+
+    public static bool InjectAll(string inputAsar, string outputAsar, string preloadPatchCode, string mainPatchCode) {
+        byte[] asarBytes = File.ReadAllBytes(inputAsar);
         using (var fsOut = File.Create(outputAsar))
         using (var bw = new BinaryWriter(fsOut)) {
-            bw.Write((uint)4);
-            bw.Write((uint)(headerPayload + 8));
-            bw.Write((uint)(headerPayload + 4));
-            bw.Write((uint)newJsonSize);
-            bw.Write(newJsonBytes);
-            for (int i = 0; i < (int)padding; i++) {
-                bw.Write((byte)0);
-            }
-
-            foreach (var entry in allEntries) {
-                if (entry.IsUnpacked) continue;
-                if (entry.OverriddenData != null) {
-                    bw.Write(entry.OverriddenData);
-                } else {
-                    bw.Write(asarBytes, (int)(dataStart + entry.OldOffset), (int)entry.Size);
-                }
-            }
+            WritePatchedAsar(bw, asarBytes, preloadPatchCode, mainPatchCode);
         }
         return true;
     }
 
-    public static bool InjectPreloadInPlace(string targetAsar, string patchCode) {
+    public static bool InjectAllInPlace(string targetAsar, string preloadPatchCode, string mainPatchCode) {
         byte[] asarBytes;
         using (var fsIn = new FileStream(targetAsar, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
             asarBytes = new byte[fsIn.Length];
@@ -328,73 +354,10 @@ public class UniversalAsarEngine {
                 totalRead += r;
             }
         }
-
-        uint u2 = BitConverter.ToUInt32(asarBytes, 4);
-        uint jsonSize = BitConverter.ToUInt32(asarBytes, 12);
-        long dataStart = 8 + u2;
-
-        string headerJson = Encoding.UTF8.GetString(asarBytes, 16, (int)jsonSize);
-        var root = (Dictionary<string, object>)SimpleJson.Parse(headerJson);
-        var allEntries = new List<FileEntry>();
-        Collect((Dictionary<string, object>)root["files"], "", allEntries);
-
-        FileEntry preloadEntry = allEntries.Find(e => e.Path.EndsWith("dist/preload.js") || e.Path.EndsWith("dist\\preload.js"));
-        if (preloadEntry == null) throw new Exception("dist/preload.js not found in app.asar");
-
-        byte[] oldPreloadBytes = new byte[preloadEntry.Size];
-        Array.Copy(asarBytes, dataStart + preloadEntry.OldOffset, oldPreloadBytes, 0, (int)preloadEntry.Size);
-        string oldPreload = Encoding.UTF8.GetString(oldPreloadBytes);
-
-        string patchMarker = "// Antigravity Chinese Localization Patch";
-        int markerIdx = oldPreload.IndexOf(patchMarker);
-        if (markerIdx >= 0) {
-            oldPreload = oldPreload.Substring(0, markerIdx).TrimEnd();
-        }
-
-        string newPreload = oldPreload + "\r\n\r\n" + patchCode;
-        byte[] newPreloadBytes = Encoding.UTF8.GetBytes(newPreload);
-        preloadEntry.OverriddenData = newPreloadBytes;
-        preloadEntry.Size = newPreloadBytes.Length;
-        preloadEntry.Node["size"] = (double)preloadEntry.Size;
-        
-        if (preloadEntry.Node.ContainsKey("integrity")) {
-            preloadEntry.Node.Remove("integrity");
-        }
-
-        allEntries.Sort((a, b) => a.OldOffset.CompareTo(b.OldOffset));
-        long currentOffset = 0;
-        foreach (var entry in allEntries) {
-            if (entry.IsUnpacked) continue;
-            entry.Node["offset"] = currentOffset.ToString();
-            currentOffset += entry.Size;
-        }
-
-        string newJsonStr = SimpleJson.Serialize(root);
-        byte[] newJsonBytes = Encoding.UTF8.GetBytes(newJsonStr);
-        uint newJsonSize = (uint)newJsonBytes.Length;
-        uint padding = (4 - (newJsonSize % 4)) % 4;
-        uint headerPayload = newJsonSize + padding;
-
         using (var fsOut = new FileStream(targetAsar, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {
             fsOut.SetLength(0);
             using (var bw = new BinaryWriter(fsOut)) {
-                bw.Write((uint)4);
-                bw.Write((uint)(headerPayload + 8));
-                bw.Write((uint)(headerPayload + 4));
-                bw.Write((uint)newJsonSize);
-                bw.Write(newJsonBytes);
-                for (int i = 0; i < (int)padding; i++) {
-                    bw.Write((byte)0);
-                }
-
-                foreach (var entry in allEntries) {
-                    if (entry.IsUnpacked) continue;
-                    if (entry.OverriddenData != null) {
-                        bw.Write(entry.OverriddenData);
-                    } else {
-                        bw.Write(asarBytes, (int)(dataStart + entry.OldOffset), (int)entry.Size);
-                    }
-                }
+                WritePatchedAsar(bw, asarBytes, preloadPatchCode, mainPatchCode);
             }
         }
         return true;
@@ -480,6 +443,27 @@ Function Get-PatchCode {
     return $null
 }
 
+Function Get-MainPatchCode {
+    if (Test-Path $cachedMainPatch) {
+        $content = Get-Content -Path $cachedMainPatch -Raw -Encoding UTF8
+        $idx = $content.IndexOf($mainPatchMarker)
+        if ($idx -ge 0) { return $content.Substring($idx) }
+        return $content
+    }
+    $scriptRoot = $PSScriptRoot
+    if (-not $scriptRoot) { $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
+    if ($scriptRoot) {
+        $localDistMain = Join-Path (Split-Path -Parent $scriptRoot) "dist\main-patch.js"
+        if (Test-Path $localDistMain) {
+            $content = Get-Content -Path $localDistMain -Raw -Encoding UTF8
+            $idx = $content.IndexOf($mainPatchMarker)
+            if ($idx -ge 0) { return $content.Substring($idx) }
+            return $content
+        }
+    }
+    return $null
+}
+
 # 5. Core Test-And-Patch Logic (High Speed, Zero Disruption, Retry Backoff)
 Function Test-And-Patch {
     param([string]$targetAsarPath)
@@ -491,19 +475,24 @@ Function Test-And-Patch {
 
     if (-not (Test-Path $targetAsarPath)) { return $false }
 
+    $mainPatchCode = Get-MainPatchCode
     $isPatched = $false
+    $hasMainPatch = if ($mainPatchCode) { $false } else { $true }
     try {
-        if (Select-String -Path $targetAsarPath -Pattern $patchMarker -Quiet) {
+        if (Select-String -Path $targetAsarPath -Pattern $patchMarker -SimpleMatch -Quiet) {
             $isPatched = $true
+        }
+        if ($mainPatchCode -and (Select-String -Path $targetAsarPath -Pattern $mainPatchMarker -SimpleMatch -Quiet)) {
+            $hasMainPatch = $true
         }
     } catch {}
 
-    if ($isPatched) {
+    if ($isPatched -and $hasMainPatch) {
         Write-Log "Target ASAR is already patched ($targetAsarPath)." "DEBUG"
         return $true
     }
 
-    Write-Log "Unpatched official Google release detected at '$targetAsarPath'! Auto-healing..." "WARN"
+    Write-Log "Unpatched or partial official release detected at '$targetAsarPath'! Auto-healing..." "WARN"
 
     $patchCode = Get-PatchCode
     if (-not $patchCode) {
@@ -519,7 +508,7 @@ Function Test-And-Patch {
     for ($i = 1; $i -le $maxRetries; $i++) {
         # Strategy 1: Direct in-place file stream write (bypasses Windows directory delete/rename locks while app is open)
         try {
-            $applied = [UniversalAsarEngine]::InjectPreloadInPlace($targetAsarPath, $patchCode)
+            $applied = [UniversalAsarEngine]::InjectAllInPlace($targetAsarPath, $patchCode, $mainPatchCode)
             if ($applied) {
                 Write-Log "Auto-healing successfully applied in-place to '$targetAsarPath' (<50ms)!" "SUCCESS"
                 break
@@ -530,7 +519,7 @@ Function Test-And-Patch {
 
         # Strategy 2: Atomic temp file replacement fallback
         try {
-            [UniversalAsarEngine]::InjectPreload($targetAsarPath, $tempPatched, $patchCode) | Out-Null
+            [UniversalAsarEngine]::InjectAll($targetAsarPath, $tempPatched, $patchCode, $mainPatchCode) | Out-Null
             Move-Item -Path $tempPatched -Destination $targetAsarPath -Force
             Write-Log "Auto-healing successfully applied via file replacement to '$targetAsarPath' (<50ms)!" "SUCCESS"
             $applied = $true
