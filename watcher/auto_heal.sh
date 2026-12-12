@@ -23,6 +23,22 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     elif [ -f "$HOME/Applications/Antigravity.app/Contents/Resources/app.asar" ]; then
         ASAR_PATH="$HOME/Applications/Antigravity.app/Contents/Resources/app.asar"
     fi
+    # Variant installs (Antigravity IDE.app from the 2.x split, bundles left in
+    # Downloads/Desktop, Homebrew Caskroom) must not make the daemon exit with
+    # "not found" forever while the official updated app stays unpatched.
+    if [ -z "$ASAR_PATH" ]; then
+        for cand in "/Applications"/Antigravity*.app/Contents/Resources/app.asar \
+                    "$HOME/Applications"/Antigravity*.app/Contents/Resources/app.asar \
+                    "$HOME/Downloads"/Antigravity*.app/Contents/Resources/app.asar \
+                    "$HOME/Desktop"/Antigravity*.app/Contents/Resources/app.asar \
+                    /opt/homebrew/Caskroom/antigravity/*/*/Contents/Resources/app.asar \
+                    /usr/local/Caskroom/antigravity/*/*/Contents/Resources/app.asar; do
+            if [ -f "$cand" ]; then
+                ASAR_PATH="$cand"
+                break
+            fi
+        done
+    fi
 else
     # Linux standard paths
     if [ -f "/opt/Antigravity/resources/app.asar" ]; then
@@ -196,5 +212,15 @@ for attempt in range(max_retries):
 if success:
     print("Auto-heal in-place injection successful.")
 EOF
+
+# macOS: same best-effort quarantine cleanup as install.sh. A bundle swapped
+# in by the official updater is signed and quarantined; after app.asar is
+# re-patched its seal no longer matches, so clear the attribute (no re-sign).
+if [[ "$OSTYPE" == "darwin"* ]]; then
+    app_bundle="$(dirname "$(dirname "$(dirname "$ASAR_PATH")")")"
+    case "$app_bundle" in
+        *.app) xattr -dr com.apple.quarantine "$app_bundle" 2>/dev/null || true ;;
+    esac
+fi
 
 log "Auto-healing routine finished successfully."

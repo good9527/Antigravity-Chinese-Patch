@@ -107,6 +107,23 @@ find_asar_path() {
             echo "$HOME/Applications/Antigravity.app/Contents/Resources/app.asar"
             return
         fi
+        # Variant installs the two fixed paths above miss (Antigravity 2.x also
+        # ships "Antigravity IDE.app", and bundles are often left in Downloads,
+        # on the Desktop, or installed via Homebrew Caskroom). Glob discovery
+        # keeps --check and the auto-heal daemon pointed at the real bundle
+        # instead of silently reporting "not found" after an official update.
+        local cand
+        for cand in "/Applications"/Antigravity*.app/Contents/Resources/app.asar \
+                    "$HOME/Applications"/Antigravity*.app/Contents/Resources/app.asar \
+                    "$HOME/Downloads"/Antigravity*.app/Contents/Resources/app.asar \
+                    "$HOME/Desktop"/Antigravity*.app/Contents/Resources/app.asar \
+                    /opt/homebrew/Caskroom/antigravity/*/*/Contents/Resources/app.asar \
+                    /usr/local/Caskroom/antigravity/*/*/Contents/Resources/app.asar; do
+            if [ -f "$cand" ]; then
+                echo "$cand"
+                return
+            fi
+        done
     else
         # Linux standard paths
         if [ -f "/opt/Antigravity/resources/app.asar" ]; then
@@ -203,6 +220,35 @@ manage_daemon() {
         local plist_file="$plist_dir/com.antigravity.chinese.patch.plist"
 
         if [ "$cmd" = "enable" ]; then
+            # The LaunchAgent execs the cached copy of auto_heal.sh. On the
+            # curl | bash path that copy only exists if the CDN download of
+            # watcher/auto_heal.sh succeeded; registering an agent that points
+            # at a missing file fails silently on every trigger, so verify the
+            # cache (sync local copy, else download) before writing the plist.
+            if [ ! -f "$CACHED_AUTOHEAL" ]; then
+                download_cdn_file "watcher/auto_heal.sh" "$CACHED_AUTOHEAL" || true
+            fi
+            if [ ! -f "$CACHED_AUTOHEAL" ]; then
+                echo "Error: auto_heal.sh is missing from the patch cache ($CACHED_AUTOHEAL); refusing to register a LaunchAgent that can never run." >&2
+                return 1
+            fi
+            chmod +x "$CACHED_AUTOHEAL"
+
+            # Watch the bundle that was actually discovered, not only the two
+            # standard locations, and also watch the .app directory itself:
+            # Squirrel.Mac replaces the whole bundle via atomic rename, which
+            # can detach a kqueue watch on the old Resources inode and lose the
+            # WatchPaths trigger entirely. The StartInterval poll below is the
+            # backstop for any trigger that is still missed (same role as the
+            # 10s heartbeat loop in watcher.ps1 on Windows).
+            local watch_paths=""
+            if [ -n "$ASAR_PATH" ]; then
+                local watch_bundle="$(dirname "$(dirname "$(dirname "$ASAR_PATH")")")"
+                watch_paths="        <string>$ASAR_PATH</string>
+        <string>$RESOURCES_DIR</string>
+        <string>$watch_bundle</string>
+"
+            fi
             mkdir -p "$plist_dir"
             cat > "$plist_file" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -219,13 +265,15 @@ manage_daemon() {
     </array>
     <key>WatchPaths</key>
     <array>
-        <string>/Applications/Antigravity.app/Contents/Resources/app.asar</string>
+${watch_paths}        <string>/Applications/Antigravity.app/Contents/Resources/app.asar</string>
         <string>/Applications/Antigravity.app/Contents/Resources</string>
         <string>$HOME/Applications/Antigravity.app/Contents/Resources/app.asar</string>
         <string>$HOME/Applications/Antigravity.app/Contents/Resources</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
+    <key>StartInterval</key>
+    <integer>120</integer>
     <key>StandardOutPath</key>
     <string>/tmp/antigravity_patch_autoheal.log</string>
     <key>StandardErrorPath</key>
@@ -233,20 +281,35 @@ manage_daemon() {
 </dict>
 </plist>
 EOF
-            launchctl unload "$plist_file" 2>/dev/null || true
-            launchctl load -w "$plist_file" 2>/dev/null || true
-            log "Auto-healing LaunchAgent enabled on macOS (WatchPaths active)."
+            # launchctl load/unload are deprecated since macOS 10.10 and their
+            # failures were previously swallowed with "|| true", so a failed
+            # registration still logged "enabled" and no healing ever ran.
+            # Use the modern gui-domain bootstrap/bootout, fall back to the
+            # legacy commands, and report failure instead of false success.
+            local uid="$(id -u)"
+            local label="com.antigravity.chinese.patch"
+            launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+            if launchctl bootstrap "gui/$uid" "$plist_file" 2>/dev/null; then
+                launchctl enable "gui/$uid/$label" 2>/dev/null || true
+            elif ! launchctl load -w "$plist_file" 2>/dev/null; then
+                echo "Error: failed to load LaunchAgent ($plist_file). The patch is applied now, but auto-healing after official updates is NOT active. Re-run with --daemon enable after fixing launchd." >&2
+                return 1
+            fi
+            log "Auto-healing LaunchAgent enabled on macOS (WatchPaths + 120s polling)."
             return 0
         elif [ "$cmd" = "disable" ]; then
-            if [ -f "$plist_file" ]; then
-                launchctl unload "$plist_file" 2>/dev/null || true
-                rm -f "$plist_file"
-            fi
+            local uid="$(id -u)"
+            local label="com.antigravity.chinese.patch"
+            launchctl bootout "gui/$uid/$label" 2>/dev/null || launchctl unload "$plist_file" 2>/dev/null || true
+            rm -f "$plist_file"
             log "Auto-healing LaunchAgent disabled."
             return 0
         elif [ "$cmd" = "status" ]; then
             local is_loaded=false
-            if launchctl list | grep -q "com.antigravity.chinese.patch" 2>/dev/null; then
+            local uid="$(id -u)"
+            if launchctl print "gui/$uid/com.antigravity.chinese.patch" >/dev/null 2>&1; then
+                is_loaded=true
+            elif launchctl list 2>/dev/null | grep -q "com.antigravity.chinese.patch"; then
                 is_loaded=true
             elif [ -f "$plist_file" ]; then
                 is_loaded=true
@@ -355,16 +418,24 @@ except:
     fi
 
     if [ "$JSON_OUT" = true ]; then
+        # Bash booleans ("true"/"false") are not Python literals; interpolating
+        # them verbatim made --json die with a NameError and empty stdout.
+        local py_asar_exists=False py_is_patched=False py_bak_exists=False py_daemon_enabled=False py_healthy=False
+        if [ "$asar_exists" = true ]; then py_asar_exists=True; fi
+        if [ "$is_patched" = true ]; then py_is_patched=True; fi
+        if [ "$bak_exists" = true ]; then py_bak_exists=True; fi
+        if [ "$daemon_enabled" = true ]; then py_daemon_enabled=True; fi
+        if [ "$healthy" = true ]; then py_healthy=True; fi
         python3 -c "
 import json
 out = {
     'path': '$ASAR_PATH',
-    'asar_exists': $asar_exists,
+    'asar_exists': $py_asar_exists,
     'version': '$version',
-    'is_patched': $is_patched,
-    'backup_exists': $bak_exists,
-    'daemon_enabled': $daemon_enabled,
-    'healthy': $healthy
+    'is_patched': $py_is_patched,
+    'backup_exists': $py_bak_exists,
+    'daemon_enabled': $py_daemon_enabled,
+    'healthy': $py_healthy
 }
 print(json.dumps(out))
 "
@@ -609,8 +680,19 @@ invoke_install() {
 
     log "In-place ASAR hot patch applied successfully!"
 
+    # macOS: a freshly updated bundle arrives signed and quarantined. On Apple
+    # Silicon Gatekeeper can refuse to launch a bundle whose sealed resources
+    # (app.asar) changed, which looks like "the patch broke the app". Clearing
+    # the quarantine attribute is best-effort and does not re-sign the bundle.
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        local app_bundle="$(dirname "$(dirname "$(dirname "$ASAR_PATH")")")"
+        case "$app_bundle" in
+            *.app) xattr -dr com.apple.quarantine "$app_bundle" 2>/dev/null || true ;;
+        esac
+    fi
+
     # Step 4: Enable auto-healing daemon
-    manage_daemon "enable"
+    manage_daemon "enable" || log "Warning: auto-healing daemon was not enabled (see error above). Re-run: bash install.sh --daemon enable"
 
     log ""
     log "=========================================================="

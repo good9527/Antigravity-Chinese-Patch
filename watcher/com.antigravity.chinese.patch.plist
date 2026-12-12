@@ -10,15 +10,24 @@
         <string>-c</string>
         <string>[ -f "$HOME/.antigravity-chinese-patch/auto_heal.sh" ] &amp;&amp; /bin/bash "$HOME/.antigravity-chinese-patch/auto_heal.sh"</string>
     </array>
+    <!-- launchd does not expand "~" in WatchPaths, so a literal ~/Applications
+         entry never matches. install.sh generates this file with absolute
+         $HOME paths and also watches the discovered .app bundle itself; this
+         shipped template covers the standard /Applications install only. -->
     <key>WatchPaths</key>
     <array>
         <string>/Applications/Antigravity.app/Contents/Resources/app.asar</string>
         <string>/Applications/Antigravity.app/Contents/Resources</string>
-        <string>~/Applications/Antigravity.app/Contents/Resources/app.asar</string>
-        <string>~/Applications/Antigravity.app/Contents/Resources</string>
+        <string>/Applications/Antigravity.app/Contents</string>
+        <string>/Applications/Antigravity.app</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
+    <!-- Polling backstop: Squirrel replaces the whole .app bundle atomically,
+         which can detach the WatchPaths kqueue watch on the old Resources
+         inode and lose the edge trigger. Re-check every 120s regardless. -->
+    <key>StartInterval</key>
+    <integer>120</integer>
     <key>StandardOutPath</key>
     <string>/tmp/antigravity_patch_autoheal.log</string>
     <key>StandardErrorPath</key>
