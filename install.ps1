@@ -506,7 +506,7 @@ Function Set-DaemonState($action) {
         $vbsCode = @'
 Set objShell = CreateObject("WScript.Shell")
 If WScript.Arguments.Count > 0 Then
-    objShell.Run "powershell.exe -WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File """ & WScript.Arguments(0) & """", 0, False
+    objShell.Run "powershell.exe -WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File " & Chr(34) & WScript.Arguments(0) & Chr(34), 0, False
 End If
 '@
         Set-Content -Path $silentVbs -Value $vbsCode -Encoding ASCII
