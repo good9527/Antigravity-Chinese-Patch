@@ -33,7 +33,7 @@ $regRunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $regRunName = "AntigravityChinesePatchAutoHeal"
 
 $scriptDir = $PSScriptRoot
-if (-not $scriptDir) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $scriptDir -and $MyInvocation.MyCommand.Path) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 
 Function Write-Msg {
     param([string]$Message, [string]$Color = "White")

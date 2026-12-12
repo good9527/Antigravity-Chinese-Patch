@@ -423,7 +423,7 @@ Function Get-PatchCode {
 
     # Priority 2: Local repository / script dist\preload.js
     $scriptRoot = $PSScriptRoot
-    if (-not $scriptRoot) { $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
+    if (-not $scriptRoot -and $MyInvocation.MyCommand.Path) { $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
     if ($scriptRoot) {
         $localDistPreload = Join-Path (Split-Path -Parent $scriptRoot) "dist\preload.js"
         if (Test-Path $localDistPreload) {
@@ -451,7 +451,7 @@ Function Get-MainPatchCode {
         return $content
     }
     $scriptRoot = $PSScriptRoot
-    if (-not $scriptRoot) { $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
+    if (-not $scriptRoot -and $MyInvocation.MyCommand.Path) { $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
     if ($scriptRoot) {
         $localDistMain = Join-Path (Split-Path -Parent $scriptRoot) "dist\main-patch.js"
         if (Test-Path $localDistMain) {

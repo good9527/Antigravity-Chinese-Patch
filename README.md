@@ -185,9 +185,9 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 |---|---|---|
 | [**Claude-Desktop-Chinese**](https://github.com/good9527/Claude-Desktop-Chinese) | Claude Desktop 全量汉化 | 22,337 词条 100% 覆盖、ICU AST 零维校验、MSIX 受保护目录穿透、PowerShell 5.1/7+ 零 BOM |
 | [**Antigravity-Chinese-Patch**](https://github.com/good9527/Antigravity-Chinese-Patch) | Google Antigravity 汉化补丁 | **本项目**：四级自愈守护、内存流热注入、动态额度解析、111 项 CI 对抗测试 |
-| [**win-automation-mcp**](https://github.com/good9527/win-automation-mcp) | Windows 桌面自动化 MCP | 原生 Win32 / UIAutomation API、13 个离线 MCP 工具、毫秒级窗口与键鼠控制 |
+| [**win-automation-mcp**](https://github.com/good9527/win-automation-mcp) | Windows 桌面自动化 MCP | Compact 9 / Expert 111 双模工具、WinRT OCR、毫秒级离线窗口与键鼠控制 |
 | [**ovobj-converter**](https://github.com/good9527/ovobj-converter) | 奥维 `.ovobj` 矢量解码器 | 纯 Python 二进制逆向解析与编码、支持 SHP/DXF/GeoJSON/KML 等多格式转换 |
-| [**china-medical-insurance**](https://github.com/good9527/china-medical-insurance) | 全国医保待遇估算平台 | 覆盖 348 个统筹区公开政策、7,184 项断言校验 · [在线访问](https://good9527.github.io/china-medical-insurance/) |
+| [**china-medical-insurance**](https://github.com/good9527/china-medical-insurance) | 全国医保待遇估算平台 | 覆盖 348 个统筹区公开政策、17,794 项断言校验 · [在线访问](https://good9527.github.io/china-medical-insurance/) |
 
 ---
 

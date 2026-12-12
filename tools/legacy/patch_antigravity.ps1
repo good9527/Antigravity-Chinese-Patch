@@ -20,7 +20,7 @@ if ($Silent) { $Quiet = $true }
 
 # 1. Resolve Script Directory & Global Constants
 $scriptDir = $PSScriptRoot
-if (-not $scriptDir) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $scriptDir -and $MyInvocation.MyCommand.Path) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $scriptDir) { $scriptDir = Get-Location }
 
 $cacheDir = Join-Path $env:APPDATA "AntigravityChinesePatch"
