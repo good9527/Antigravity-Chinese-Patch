@@ -1155,5 +1155,165 @@ class TestTier5PerformanceAndScalabilityStress(unittest.TestCase):
         self.assertLess(elapsed, 0.3, f"1000-node DOM walk took {elapsed*1000:.2f}ms")
 
 
+class TestTier5MacOSUpdateAutoHealIssue2(unittest.TestCase):
+    """
+    Issue #2 regression: on macOS 15.8 / Apple Silicon the localization was
+    lost after an official Antigravity update (2.15) and never healed.
+
+    Root causes covered here:
+    - Discovery only knew two hardcoded Antigravity.app locations, so
+      variant bundles (Antigravity IDE.app, Downloads/Desktop, Caskroom)
+      were reported "NOT FOUND" by both install.sh and auto_heal.sh.
+    - The LaunchAgent relied solely on the WatchPaths edge trigger, which
+      an atomic whole-bundle replacement by Squirrel can detach; the
+      shipped plist also watched literal "~/..." paths that launchd never
+      expands. A StartInterval poll is the backstop (cf. the Windows 10s
+      heartbeat loop in watcher.ps1).
+    - Registration used deprecated launchctl load/unload with failures
+      swallowed, logging "enabled" even when nothing was loaded.
+    """
+    TIER = 5
+
+    def _plist_values(self, dict_node):
+        children = list(dict_node)
+        values = {}
+        for i in range(0, len(children) - 1, 2):
+            if children[i].tag == "key":
+                values[children[i].text] = children[i + 1]
+        return values
+
+    def test_01_plist_polling_backstop_and_no_tilde_watchpaths(self):
+        import xml.etree.ElementTree as ET
+
+        plist_path = os.path.join(PROJECT_ROOT, "watcher", "com.antigravity.chinese.patch.plist")
+        tree = ET.parse(plist_path)
+        values = self._plist_values(tree.getroot().find("dict"))
+
+        self.assertIn("StartInterval", values, "plist must poll as a WatchPaths backstop")
+        self.assertEqual(values["StartInterval"].tag, "integer")
+        self.assertGreater(int(values["StartInterval"].text), 0)
+
+        watch_strings = [s.text for s in values["WatchPaths"].findall("string")]
+        self.assertTrue(watch_strings)
+        for w in watch_strings:
+            self.assertFalse(w.startswith("~"), f"launchd does not expand tilde in WatchPaths: {w}")
+            self.assertTrue(os.path.isabs(w), f"WatchPaths entry must be absolute: {w}")
+
+    def test_02_installer_modern_launchctl_and_variant_discovery(self):
+        with open(os.path.join(PROJECT_ROOT, "install.sh"), "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("launchctl bootstrap", content)
+        self.assertIn("launchctl bootout", content)
+        self.assertIn("StartInterval", content)
+        self.assertIn("Antigravity*.app", content)
+
+        with open(os.path.join(PROJECT_ROOT, "watcher", "auto_heal.sh"), "r", encoding="utf-8") as f:
+            heal = f.read()
+        self.assertIn("Antigravity*.app", heal)
+
+    def _make_fake_darwin_home(self, bundle_rel):
+        import shutil
+        import tempfile
+
+        try:
+            from test_asar import AsarBinaryHelper
+        except ImportError:
+            from tests.test_asar import AsarBinaryHelper
+
+        fake_home = tempfile.mkdtemp(prefix="fake_darwin_home_")
+        self.addCleanup(shutil.rmtree, fake_home, ignore_errors=True)
+        resources = os.path.join(fake_home, bundle_rel, "Contents", "Resources")
+        os.makedirs(resources)
+        asar_path = os.path.join(resources, "app.asar")
+        AsarBinaryHelper.pack_archive({
+            "package.json": json.dumps({"name": "antigravity", "version": "2.15"}),
+            "dist/preload.js": "console.log('official 2.15 preload');",
+            "dist/main.js": "console.log('official main');",
+        }, asar_path)
+        return fake_home, asar_path
+
+    def _asar_helper(self):
+        try:
+            from test_asar import AsarBinaryHelper, PATCH_MARKER
+        except ImportError:
+            from tests.test_asar import AsarBinaryHelper, PATCH_MARKER
+        return AsarBinaryHelper, PATCH_MARKER
+
+    @unittest.skipUnless(os.name == "posix" and __import__("shutil").which("bash"), "requires bash on a POSIX host")
+    def test_03_autoheal_discovers_variant_bundle_after_update(self):
+        """A 2.x bundle outside the two hardcoded paths (Downloads/
+        Antigravity IDE.app) must be found and re-patched by auto_heal.sh
+        instead of exiting with 'not found' forever."""
+        import subprocess
+
+        AsarBinaryHelper, PATCH_MARKER = self._asar_helper()
+        fake_home, asar_path = self._make_fake_darwin_home(
+            os.path.join("Downloads", "Antigravity IDE.app"))
+        env = dict(os.environ, HOME=fake_home, OSTYPE="darwin")
+        result = subprocess.run(
+            ["bash", os.path.join(PROJECT_ROOT, "watcher", "auto_heal.sh")],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        healed = AsarBinaryHelper.read_file(asar_path, "dist/preload.js").decode("utf-8")
+        self.assertIn(PATCH_MARKER, healed)
+        self.assertIn("official 2.15 preload", healed)
+
+    @unittest.skipUnless(os.name == "posix" and __import__("shutil").which("bash"), "requires bash on a POSIX host")
+    def test_04_installer_check_discovers_variant_bundle(self):
+        """install.sh --check --json must locate a variant bundle
+        (~/Applications/Antigravity IDE.app) instead of NOT FOUND."""
+        import subprocess
+
+        fake_home, asar_path = self._make_fake_darwin_home(
+            os.path.join("Applications", "Antigravity IDE.app"))
+        env = dict(os.environ, HOME=fake_home, OSTYPE="darwin")
+        result = subprocess.run(
+            ["bash", os.path.join(PROJECT_ROOT, "install.sh"), "--check", "--json"],
+            env=env, capture_output=True, text=True, timeout=60, cwd=PROJECT_ROOT)
+        diag = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertTrue(diag["asar_exists"], diag)
+        self.assertEqual(diag["path"], asar_path)
+        self.assertEqual(diag["version"], "2.15")
+
+    @unittest.skipUnless(os.name == "posix" and __import__("shutil").which("bash"), "requires bash on a POSIX host")
+    def test_05_daemon_enable_generates_polling_plist_with_absolute_watchpaths(self):
+        """--daemon enable (stubbed launchctl) must register via bootstrap
+        and generate a plist watching the discovered bundle, with a
+        StartInterval backstop and no '~' WatchPaths."""
+        import subprocess
+        import xml.etree.ElementTree as ET
+
+        fake_home, asar_path = self._make_fake_darwin_home(
+            os.path.join("Applications", "Antigravity.app"))
+        bin_dir = os.path.join(fake_home, "fakebin")
+        os.makedirs(bin_dir)
+        stub = os.path.join(bin_dir, "launchctl")
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho \"$@\" >> \"$HOME/launchctl.log\"\nexit 0\n")
+        os.chmod(stub, 0o755)
+
+        env = dict(os.environ, HOME=fake_home, OSTYPE="darwin",
+                   PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""))
+        result = subprocess.run(
+            ["bash", os.path.join(PROJECT_ROOT, "install.sh"), "--daemon", "enable"],
+            env=env, capture_output=True, text=True, timeout=60, cwd=PROJECT_ROOT)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        with open(os.path.join(fake_home, "launchctl.log"), "r", encoding="utf-8") as f:
+            launchctl_calls = f.read()
+        self.assertIn("bootstrap", launchctl_calls)
+
+        plist_file = os.path.join(
+            fake_home, "Library", "LaunchAgents", "com.antigravity.chinese.patch.plist")
+        tree = ET.parse(plist_file)
+        values = self._plist_values(tree.getroot().find("dict"))
+        self.assertIn("StartInterval", values)
+        watch_strings = [s.text for s in values["WatchPaths"].findall("string")]
+        self.assertIn(asar_path, watch_strings)
+        self.assertIn(os.path.dirname(asar_path), watch_strings)
+        for w in watch_strings:
+            self.assertFalse(w.startswith("~"), w)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
