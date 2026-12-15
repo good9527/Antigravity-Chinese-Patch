@@ -180,7 +180,10 @@
   "Delete Skill": "\u5220\u9664\u6280\u80fd",
   "Delete Side Question": "\u5220\u9664\u652f\u7ebf\u63d0\u95ee",
   "Send Now": "\u7acb\u5373\u53d1\u9001",
-  "Stop": "\u505c\u6b62"
+  "Stop": "\u505c\u6b62",
+  "Agent": "\u667a\u80fd\u4f53",
+  "Review in Hub": "\u5728\u4e2d\u5fc3\u67e5\u770b",
+  "Stop all desktop agents": "\u505c\u6b62\u6240\u6709\u684c\u9762\u667a\u80fd\u4f53"
 };
 
   const ORIG_LABEL_MAP = new WeakMap();

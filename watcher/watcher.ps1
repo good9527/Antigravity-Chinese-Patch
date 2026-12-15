@@ -26,8 +26,37 @@ $logFile = Join-Path $cacheDir "watcher.log"
 $taskName = "AntigravityChinesePatchWatcher"
 $regRunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $regRunName = "AntigravityChinesePatchAutoHeal"
+$startupApprovedRoot = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved"
 $patchMarker = "// Antigravity Chinese Localization Patch"
 $mainPatchMarker = "// Antigravity Chinese Localization Main-Process Patch"
+
+Function Test-StartupEntryEnabled {
+    param([string]$SubKey, [string]$ValueName)
+    $keyPath = Join-Path $startupApprovedRoot $SubKey
+    if (-not (Test-Path $keyPath)) { return $true }
+    try {
+        $props = Get-ItemProperty -Path $keyPath -ErrorAction SilentlyContinue
+        $raw = $props.$ValueName
+        if ($null -eq $raw) { return $true }
+        $bytes = [byte[]]$raw
+        if ($bytes.Length -ge 1 -and (($bytes[0] -band 1) -eq 1)) {
+            return $false
+        }
+    } catch {}
+    return $true
+}
+
+Function Enable-StartupApprovedEntry {
+    param([string]$SubKey, [string]$ValueName)
+    $keyPath = Join-Path $startupApprovedRoot $SubKey
+    if (-not (Test-Path $keyPath)) { return }
+    try {
+        $props = Get-ItemProperty -Path $keyPath -ErrorAction SilentlyContinue
+        if ($null -ne $props.$ValueName) {
+            Set-ItemProperty -Path $keyPath -Name $ValueName -Value ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
 
 Function Write-Log {
     param([string]$Message, [string]$Level = "INFO")
@@ -549,17 +578,31 @@ Function Register-WatcherTask {
         Copy-Item -Path $scriptSource -Destination $cachedWatcher -Force
     }
 
+    $silentVbs = Join-Path $cacheDir "silent_runner.vbs"
+    $vbsCode = @'
+Set objShell = CreateObject("WScript.Shell")
+If WScript.Arguments.Count > 0 Then
+    objShell.Run "powershell.exe -WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File " & Chr(34) & WScript.Arguments(0) & Chr(34), 0, False
+End If
+'@
+    Set-Content -Path $silentVbs -Value $vbsCode -Encoding ASCII
+    $silentCmd = "wscript.exe `"$silentVbs`" `"$cachedWatcher`""
+
     try {
-        $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$cachedWatcher`""
-        $trigger = New-ScheduledTaskTrigger -AtLogOn
-        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$silentVbs`" `"$cachedWatcher`""
+        $logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+        $watchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
         $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
         
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
-    } catch {}
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($logonTrigger, $watchdogTrigger) -Settings $settings -Principal $principal -Force | Out-Null
+    } catch {
+        Write-Log "Scheduled Task registration warning: $_" "WARN"
+    }
 
-    # Layer 2: HKCU Run registry autostart
-    Set-ItemProperty -Path $regRunKey -Name $regRunName -Value "powershell.exe -WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$cachedWatcher`"" -ErrorAction SilentlyContinue
+    # Layer 2: HKCU Run registry autostart + re-enable StartupApproved
+    Set-ItemProperty -Path $regRunKey -Name $regRunName -Value $silentCmd -ErrorAction SilentlyContinue
+    Enable-StartupApprovedEntry -SubKey "Run" -ValueName $regRunName
 
     # Layer 3: Shell:Startup User Startup Folder (100% reliable for standard non-admin users)
     try {
@@ -568,20 +611,21 @@ Function Register-WatcherTask {
             $wsh = New-Object -ComObject WScript.Shell
             $lnkPath = Join-Path $startupDir "AntigravityChinesePatchWatcher.lnk"
             $shortcut = $wsh.CreateShortcut($lnkPath)
-            $shortcut.TargetPath = "powershell.exe"
-            $shortcut.Arguments = "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$cachedWatcher`""
+            $shortcut.TargetPath = "wscript.exe"
+            $shortcut.Arguments = "`"$silentVbs`" `"$cachedWatcher`""
             $shortcut.WorkingDirectory = $cacheDir
             $shortcut.WindowStyle = 7
             $shortcut.Save()
         }
     } catch {}
+    Enable-StartupApprovedEntry -SubKey "StartupFolder" -ValueName "AntigravityChinesePatchWatcher.lnk"
 
     Write-Log "Auto-healing daemon enabled (Triple-Layer Silent Autostart: Task + Registry + Startup Folder)." "SUCCESS"
 
     # Immediately spawn active background watcher process if not currently running
     try {
         $runningWatcher = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { 
-            ($_.CommandLine -like "*$cachedWatcher*" -or $_.CommandLine -like "*watcher.ps1*") -and $_.ProcessId -ne $PID 
+            ($_.ProcessId -ne $PID) -and ($_.Name -match '^(powershell|pwsh)(\.exe)?$') -and ($_.CommandLine -match '(?i)-File\s+["'']?[^"'']*AntigravityChinesePatch[\\/]watcher\.ps1')
         }
         if (-not $runningWatcher) {
             Start-Process -FilePath "powershell.exe" -ArgumentList "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$cachedWatcher`"" -WindowStyle Hidden
@@ -615,12 +659,14 @@ Function Unregister-WatcherTask {
 Function Get-DaemonStatus {
     $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     $runVal = (Get-ItemProperty -Path $regRunKey -ErrorAction SilentlyContinue).$regRunName
+    $runApproved = Test-StartupEntryEnabled -SubKey "Run" -ValueName $regRunName
     $startupDir = [Environment]::GetFolderPath('Startup')
     $startupLnk = if (Test-Path $startupDir) { Test-Path (Join-Path $startupDir "AntigravityChinesePatchWatcher.lnk") } else { $false }
+    $startupApproved = Test-StartupEntryEnabled -SubKey "StartupFolder" -ValueName "AntigravityChinesePatchWatcher.lnk"
     
     $isTaskRegistered = ($null -ne $task)
-    $isRunRegistered = ($null -ne $runVal)
-    $isStartupRegistered = $startupLnk
+    $isRunRegistered = ($null -ne $runVal) -and $runApproved
+    $isStartupRegistered = $startupLnk -and $startupApproved
     
     $statusObj = @{
         TaskRegistered    = $isTaskRegistered
@@ -631,12 +677,12 @@ Function Get-DaemonStatus {
     }
 
     $taskColor = if ($isTaskRegistered) { "Green" } else { "Gray" }
-    $runColor = if ($isRunRegistered) { "Green" } else { "Gray" }
-    $startupColor = if ($isStartupRegistered) { "Green" } else { "Gray" }
+    $runColor = if ($isRunRegistered) { "Green" } else { "Yellow" }
+    $startupColor = if ($isStartupRegistered) { "Green" } else { "Yellow" }
     $activeColor = if ($statusObj.DaemonActive) { "Green" } else { "Yellow" }
     $taskText = if ($isTaskRegistered) { "Registered (" + $task.State + ")" } else { "Not Registered" }
-    $runText = if ($isRunRegistered) { "Enabled" } else { "Disabled" }
-    $startupText = if ($isStartupRegistered) { "Configured (Shell:Startup)" } else { "Disabled" }
+    $runText = if (-not $runVal) { "Disabled" } elseif (-not $runApproved) { "Disabled in StartupApproved" } else { "Enabled" }
+    $startupText = if (-not $startupLnk) { "Disabled" } elseif (-not $startupApproved) { "Disabled in StartupApproved" } else { "Configured (Shell:Startup)" }
     $activeText = if ($statusObj.DaemonActive) { "ENABLED" } else { "DISABLED" }
 
     if (-not $Quiet) {
@@ -651,90 +697,113 @@ Function Get-DaemonStatus {
 
 # 7. Real-Time FileSystemWatcher Service Loop
 Function Start-WatcherService {
-    $progDir = Find-AntigravityPath
-    if (-not $progDir) {
-        Write-Log "Antigravity installation not found. Exiting watcher loop." "WARN"
-        return
-    }
-
-    $resourcesDir = Join-Path $progDir "resources"
-    $targetAsar = Join-Path $resourcesDir "app.asar"
-    $pendingUpdateDir = "$env:LOCALAPPDATA\antigravity-updater\pending"
-
-    Write-Log "Starting Real-Time FileSystemWatcher on '$resourcesDir'..." "INFO"
-
-    # Initial check on startup
-    Test-And-Patch -targetAsarPath $targetAsar
-
-    # Watch resources folder for app.asar changes
-    $fswResources = New-Object System.IO.FileSystemWatcher
-    $fswResources.Path = $resourcesDir
-    $fswResources.Filter = "*.*"
-    $fswResources.IncludeSubdirectories = $false
-    $fswResources.EnableRaisingEvents = $true
-
-    $actionBlock = {
-        param($source, $eventArgs)
-        $changedPath = $eventArgs.FullPath
-        if ($changedPath -like "*app.asar" -and (Test-Path $changedPath -PathType Leaf)) {
-            Test-And-Patch -targetAsarPath $changedPath
-        }
-    }
-
-    Register-ObjectEvent -InputObject $fswResources -EventName "Changed" -Action $actionBlock | Out-Null
-    Register-ObjectEvent -InputObject $fswResources -EventName "Created" -Action $actionBlock | Out-Null
-    Register-ObjectEvent -InputObject $fswResources -EventName "Renamed" -Action $actionBlock | Out-Null
-
-    # Watch pending updater directory if exists or created
-    if (Test-Path $pendingUpdateDir) {
-        try {
-            $fswUpdater = New-Object System.IO.FileSystemWatcher
-            $fswUpdater.Path = $pendingUpdateDir
-            $fswUpdater.Filter = "*.*"
-            $fswUpdater.EnableRaisingEvents = $true
-            Register-ObjectEvent -InputObject $fswUpdater -EventName "Created" -Action {
-                Start-Sleep -Seconds 1
-                Test-And-Patch -targetAsarPath $targetAsar
-            } | Out-Null
-        } catch {}
-    }
-
-    Write-Log "Watcher active and monitoring. Entering background heartbeat loop..." "SUCCESS"
-
-    # Heartbeat loop: periodic check with ultra-low CPU impact (fast polling every 10s)
-    $lastCheckedSize = 0
-    $lastCheckedTime = [DateTime]::MinValue
+    $createdNew = $false
+    $mutex = $null
     try {
-        if (Test-Path $targetAsar) {
-            $initItem = Get-Item $targetAsar -ErrorAction SilentlyContinue
-            if ($initItem) {
-                $lastCheckedTime = $initItem.LastWriteTimeUtc
-                $lastCheckedSize = $initItem.Length
+        $mutex = New-Object System.Threading.Mutex($true, "Local\AntigravityChinesePatchWatcherMutex", [ref]$createdNew)
+        if (-not $createdNew) {
+            Write-Log "Another watcher instance is already running. Exiting duplicate instance." "INFO"
+            return
+        }
+    } catch {
+        $createdNew = $true
+    }
+
+    try {
+        $progDir = Find-AntigravityPath
+        if (-not $progDir) {
+            Write-Log "Antigravity installation not found. Exiting watcher loop." "WARN"
+            return
+        }
+
+        $resourcesDir = Join-Path $progDir "resources"
+        $targetAsar = Join-Path $resourcesDir "app.asar"
+        $pendingUpdateDir = "$env:LOCALAPPDATA\antigravity-updater\pending"
+
+        Write-Log "Starting Real-Time FileSystemWatcher on '$resourcesDir'..." "INFO"
+
+        # Initial check on startup
+        Test-And-Patch -targetAsarPath $targetAsar
+
+        # Watch resources folder for app.asar changes
+        $fswResources = New-Object System.IO.FileSystemWatcher
+        $fswResources.Path = $resourcesDir
+        $fswResources.Filter = "*.*"
+        $fswResources.IncludeSubdirectories = $false
+        $fswResources.EnableRaisingEvents = $true
+
+        $actionBlock = {
+            param($source, $eventArgs)
+            $changedPath = $eventArgs.FullPath
+            if ($changedPath -like "*app.asar" -and (Test-Path $changedPath -PathType Leaf)) {
+                Test-And-Patch -targetAsarPath $changedPath
             }
         }
-    } catch {}
 
-    while ($true) {
-        Start-Sleep -Seconds 10
+        Register-ObjectEvent -InputObject $fswResources -EventName "Changed" -Action $actionBlock | Out-Null
+        Register-ObjectEvent -InputObject $fswResources -EventName "Created" -Action $actionBlock | Out-Null
+        Register-ObjectEvent -InputObject $fswResources -EventName "Renamed" -Action $actionBlock | Out-Null
+
+        # Watch pending updater directory if exists or created
+        if (Test-Path $pendingUpdateDir) {
+            try {
+                $fswUpdater = New-Object System.IO.FileSystemWatcher
+                $fswUpdater.Path = $pendingUpdateDir
+                $fswUpdater.Filter = "*.*"
+                $fswUpdater.EnableRaisingEvents = $true
+                Register-ObjectEvent -InputObject $fswUpdater -EventName "Created" -Action {
+                    Start-Sleep -Seconds 1
+                    Test-And-Patch -targetAsarPath $targetAsar
+                } | Out-Null
+            } catch {}
+        }
+
+        Write-Log "Watcher active and monitoring. Entering background heartbeat loop..." "SUCCESS"
+
+        # Heartbeat loop: periodic check with ultra-low CPU impact (10s metadata check + 60s full marker safeguard)
+        $lastCheckedSize = 0
+        $lastCheckedTime = [DateTime]::MinValue
         try {
             if (Test-Path $targetAsar) {
-                $item = Get-Item $targetAsar -ErrorAction SilentlyContinue
-                if ($item) {
-                    $currTime = $item.LastWriteTimeUtc
-                    $currSize = $item.Length
-                    if ($currTime -ne $lastCheckedTime -or $currSize -ne $lastCheckedSize) {
-                        $patched = Test-And-Patch -targetAsarPath $targetAsar
-                        if ($patched) {
-                            $reItem = Get-Item $targetAsar -ErrorAction SilentlyContinue
-                            if ($reItem) {
-                                $lastCheckedTime = $reItem.LastWriteTimeUtc
-                                $lastCheckedSize = $reItem.Length
+                $initItem = Get-Item $targetAsar -ErrorAction SilentlyContinue
+                if ($initItem) {
+                    $lastCheckedTime = $initItem.LastWriteTimeUtc
+                    $lastCheckedSize = $initItem.Length
+                }
+            }
+        } catch {}
+
+        $tick = 0
+        while ($true) {
+            Start-Sleep -Seconds 10
+            $tick++
+            try {
+                if (Test-Path $targetAsar) {
+                    $item = Get-Item $targetAsar -ErrorAction SilentlyContinue
+                    if ($item) {
+                        $currTime = $item.LastWriteTimeUtc
+                        $currSize = $item.Length
+                        if ($currTime -ne $lastCheckedTime -or $currSize -ne $lastCheckedSize -or ($tick % 6 -eq 0)) {
+                            $patched = Test-And-Patch -targetAsarPath $targetAsar
+                            if ($patched) {
+                                $reItem = Get-Item $targetAsar -ErrorAction SilentlyContinue
+                                if ($reItem) {
+                                    $lastCheckedTime = $reItem.LastWriteTimeUtc
+                                    $lastCheckedSize = $reItem.Length
+                                }
                             }
                         }
                     }
                 }
-            }
-        } catch {}
+            } catch {}
+        }
+    } finally {
+        if ($mutex -and $createdNew) {
+            try { $mutex.ReleaseMutex() } catch {}
+        }
+        if ($mutex) {
+            try { $mutex.Dispose() } catch {}
+        }
     }
 }
 

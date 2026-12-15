@@ -347,6 +347,42 @@ for (const [k, expected] of Object.entries(mustTranslate)) {
                 f"PowerShell syntax check failed for {script_rel}:\n{proc.stderr}",
             )
 
+    def test_03_windows_persistence_hardening_and_v240_main_labels(self):
+        """Verify Windows non-admin Task Scheduler, StartupApproved, mutex, VBS quoting, and 2.40.1 tray labels."""
+        for script_rel in ["install.ps1", os.path.join("watcher", "watcher.ps1")]:
+            text = open(os.path.join(PROJECT_ROOT, script_rel), "r", encoding="utf-8").read()
+            self.assertIn("New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME", text, script_rel)
+            self.assertIn("-RepetitionInterval", text, script_rel)
+            self.assertIn("Test-StartupEntryEnabled", text, script_rel)
+            self.assertIn("Enable-StartupApprovedEntry", text, script_rel)
+            self.assertIn("Chr(34)", text, script_rel)
+
+        watcher_text = open(os.path.join(PROJECT_ROOT, "watcher", "watcher.ps1"), "r", encoding="utf-8").read()
+        self.assertIn("Local\\AntigravityChinesePatchWatcherMutex", watcher_text)
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not available")
+        js = f"""
+        const mp = require({json.dumps(MAIN_PATCH_PATH)}).__agyMainPatchTest;
+        const cases = [
+          ["Agent", "智能体"],
+          ["Review in Hub", "在中心查看"],
+          ["Stop all desktop agents", "停止所有桌面智能体"]
+        ];
+        for (const [k, exp] of cases) {{
+          const got = mp.translateMainLabel(k);
+          if (got !== exp) {{
+            console.error("Mismatch", k, got, exp);
+            process.exit(2);
+          }}
+        }}
+        console.log("OK");
+        """
+        proc = subprocess.run([node, "-e", js], cwd=PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

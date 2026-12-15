@@ -31,9 +31,38 @@ $mainPatchMarker = "// Antigravity Chinese Localization Main-Process Patch"
 $taskName = "AntigravityChinesePatchWatcher"
 $regRunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $regRunName = "AntigravityChinesePatchAutoHeal"
+$startupApprovedRoot = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved"
 
 $scriptDir = $PSScriptRoot
-if (-not $scriptDir -and $MyInvocation.MyCommand.Path) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $scriptDir -and $MyInvocation.MyCommand.Path) { $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path; $scriptDir = $scriptRoot }
+
+Function Test-StartupEntryEnabled {
+    param([string]$SubKey, [string]$ValueName)
+    $keyPath = Join-Path $startupApprovedRoot $SubKey
+    if (-not (Test-Path $keyPath)) { return $true }
+    try {
+        $props = Get-ItemProperty -Path $keyPath -ErrorAction SilentlyContinue
+        $raw = $props.$ValueName
+        if ($null -eq $raw) { return $true }
+        $bytes = [byte[]]$raw
+        if ($bytes.Length -ge 1 -and (($bytes[0] -band 1) -eq 1)) {
+            return $false
+        }
+    } catch {}
+    return $true
+}
+
+Function Enable-StartupApprovedEntry {
+    param([string]$SubKey, [string]$ValueName)
+    $keyPath = Join-Path $startupApprovedRoot $SubKey
+    if (-not (Test-Path $keyPath)) { return }
+    try {
+        $props = Get-ItemProperty -Path $keyPath -ErrorAction SilentlyContinue
+        if ($null -ne $props.$ValueName) {
+            Set-ItemProperty -Path $keyPath -Name $ValueName -Value ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
 
 Function Write-Msg {
     param([string]$Message, [string]$Color = "White")
@@ -513,19 +542,23 @@ End If
 
         $silentCmd = "wscript.exe `"$silentVbs`" `"$cachedWatcher`""
 
-        # Layer 1: Scheduled Task (Elevated if supported)
+        # Layer 1: Scheduled Task (uses explicit -User for non-admin compatibility + 5m watchdog trigger)
         try {
             $taskAction = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$silentVbs`" `"$cachedWatcher`""
-            $taskTrigger = New-ScheduledTaskTrigger -AtLogOn
-            $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+            $logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+            $watchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+            $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
             $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-            Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -Settings $taskSettings -Principal $principal -Force | Out-Null
-        } catch {}
+            Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger @($logonTrigger, $watchdogTrigger) -Settings $taskSettings -Principal $principal -Force | Out-Null
+        } catch {
+            Write-Msg "Warning: Scheduled Task registration failed: $($_.Exception.Message)" "Yellow"
+        }
 
-        # Layer 2: HKCU Run registry autostart
+        # Layer 2: HKCU Run registry autostart + re-enable if disabled in StartupApproved
         Set-ItemProperty -Path $regRunKey -Name $regRunName -Value $silentCmd -ErrorAction SilentlyContinue
+        Enable-StartupApprovedEntry -SubKey "Run" -ValueName $regRunName
 
-        # Layer 3: Shell:Startup User Startup Folder (100% reliable for standard non-admin accounts)
+        # Layer 3: Shell:Startup User Startup Folder + re-enable in StartupApproved
         try {
             $startupDir = [Environment]::GetFolderPath('Startup')
             if (Test-Path $startupDir) {
@@ -539,13 +572,14 @@ End If
                 $shortcut.Save()
             }
         } catch {}
+        Enable-StartupApprovedEntry -SubKey "StartupFolder" -ValueName "AntigravityChinesePatchWatcher.lnk"
 
         Write-Msg "Auto-healing daemon enabled (Triple-Layer Silent Autostart: Task + Registry + Startup Folder)." "Green"
 
         # Restart background watcher process so any updated watcher.ps1/cache takes effect immediately
         try {
             $runningWatchers = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { 
-                ($_.CommandLine -like "*$cachedWatcher*" -or $_.CommandLine -like "*watcher.ps1*") -and $_.ProcessId -ne $PID 
+                ($_.ProcessId -ne $PID) -and ($_.Name -match '^(powershell|pwsh)(\.exe)?$') -and ($_.CommandLine -match '(?i)-File\s+["'']?[^"'']*AntigravityChinesePatch[\\/]watcher\.ps1')
             }
             if ($runningWatchers) {
                 foreach ($rw in $runningWatchers) {
@@ -585,9 +619,11 @@ End If
     } elseif ($action -eq "status") {
         $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
         $runVal = (Get-ItemProperty -Path $regRunKey -ErrorAction SilentlyContinue).$regRunName
+        $runActive = ($null -ne $runVal) -and (Test-StartupEntryEnabled -SubKey "Run" -ValueName $regRunName)
         $startupDir = [Environment]::GetFolderPath('Startup')
         $startupLnk = if (Test-Path $startupDir) { Test-Path (Join-Path $startupDir "AntigravityChinesePatchWatcher.lnk") } else { $false }
-        $active = ($null -ne $task) -or ($null -ne $runVal) -or $startupLnk
+        $startupActive = $startupLnk -and (Test-StartupEntryEnabled -SubKey "StartupFolder" -ValueName "AntigravityChinesePatchWatcher.lnk")
+        $active = ($null -ne $task) -or $runActive -or $startupActive
         $statusColor = if ($active) { "Green" } else { "Yellow" }
         $statusText = if ($active) { "ENABLED" } else { "DISABLED" }
         if (-not $Quiet) {
@@ -620,7 +656,11 @@ Function Invoke-CheckDiagnostics {
 
     $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     $runVal = (Get-ItemProperty -Path $regRunKey -ErrorAction SilentlyContinue).$regRunName
-    $daemonEnabled = ($null -ne $task) -or ($null -ne $runVal)
+    $runApproved = Test-StartupEntryEnabled -SubKey "Run" -ValueName $regRunName
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    $startupLnk = if (Test-Path $startupDir) { Test-Path (Join-Path $startupDir "AntigravityChinesePatchWatcher.lnk") } else { $false }
+    $startupApproved = Test-StartupEntryEnabled -SubKey "StartupFolder" -ValueName "AntigravityChinesePatchWatcher.lnk"
+    $daemonEnabled = ($null -ne $task) -or (($null -ne $runVal) -and $runApproved) -or ($startupLnk -and $startupApproved)
     $healthy = $asarExists -and $isPatched -and $bakExists
 
     if ($Json) {
@@ -889,12 +929,21 @@ Function Invoke-DoctorDiagnostics {
     Write-Host "`n[5/6] Auto-Healing Daemon & Scheduled Task:" -ForegroundColor Yellow
     $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     $runVal = (Get-ItemProperty -Path $regRunKey -ErrorAction SilentlyContinue).$regRunName
-    $daemonActive = ($null -ne $task) -or ($null -ne $runVal)
+    $runApproved = Test-StartupEntryEnabled -SubKey "Run" -ValueName $regRunName
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    $startupLnk = if (Test-Path $startupDir) { Test-Path (Join-Path $startupDir "AntigravityChinesePatchWatcher.lnk") } else { $false }
+    $startupApproved = Test-StartupEntryEnabled -SubKey "StartupFolder" -ValueName "AntigravityChinesePatchWatcher.lnk"
+    $daemonActive = ($null -ne $task) -or (($null -ne $runVal) -and $runApproved) -or ($startupLnk -and $startupApproved)
     Write-Host "  * Scheduled Task Status  : $(if ($task) { '[PASS] Registered (' + $task.State + ')' } else { '[WARN] Not Registered' })" -ForegroundColor $(if ($task) { "Green" } else { "Yellow" })
-    Write-Host "  * HKCU Run Key Autostart : $(if ($runVal) { '[PASS] Configured' } else { '[WARN] Not Configured' })" -ForegroundColor $(if ($runVal) { "Green" } else { "Yellow" })
+    $runLabel = if (-not $runVal) { '[WARN] Not Configured' } elseif (-not $runApproved) { '[WARN] Disabled in Windows StartupApproved' } else { '[PASS] Configured & Enabled' }
+    $runCol = if ($runVal -and $runApproved) { "Green" } else { "Yellow" }
+    Write-Host "  * HKCU Run Key Autostart : $runLabel" -ForegroundColor $runCol
+    $lnkLabel = if (-not $startupLnk) { '[WARN] Not Configured' } elseif (-not $startupApproved) { '[WARN] Disabled in Windows StartupApproved' } else { '[PASS] Configured & Enabled' }
+    $lnkCol = if ($startupLnk -and $startupApproved) { "Green" } else { "Yellow" }
+    Write-Host "  * Startup Folder Hook    : $lnkLabel" -ForegroundColor $lnkCol
 
     $runningProcess = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { 
-        ($_.CommandLine -like "*$cachedWatcher*" -or $_.CommandLine -like "*watcher.ps1*") -and $_.ProcessId -ne $PID 
+        ($_.ProcessId -ne $PID) -and ($_.Name -match '^(powershell|pwsh)(\.exe)?$') -and ($_.CommandLine -match '(?i)-File\s+["'']?[^"'']*AntigravityChinesePatch[\\/]watcher\.ps1')
     } | Select-Object -First 1
     Write-Host "  * Active Background PID  : $(if ($runningProcess) { '[PASS] PID ' + $runningProcess.ProcessId } else { '[INFO] Idle / Trigger-based' })" -ForegroundColor $(if ($runningProcess) { "Green" } else { "Cyan" })
 
