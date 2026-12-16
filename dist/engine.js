@@ -4370,7 +4370,15 @@
   "\u26a0\ufe0f Failed to render LaTeX:": "\u26a0\ufe0f LaTeX \u516c\u5f0f\u6e32\u67d3\u5931\u8d25\uff1a",
   "\u26a0\ufe0f Failed to render Mermaid diagram:": "\u26a0\ufe0f Mermaid \u56fe\u8868\u6e32\u67d3\u5931\u8d25\uff1a",
   "\u2713 Target set": "\u2713 \u76ee\u6807\u5df2\u8bbe\u7f6e",
-  "\u2713 macOS permissions granted": "\u2713 \u5df2\u6388\u4e88 macOS \u7cfb\u7edf\u6743\u9650"
+  "\u2713 macOS permissions granted": "\u2713 \u5df2\u6388\u4e88 macOS \u7cfb\u7edf\u6743\u9650",
+  "No (tell the agent what to do instead)": "\u5426\uff08\u544a\u8bc9\u667a\u80fd\u4f53\u6539\u505a\u4ec0\u4e48\uff09",
+  "(tell the agent what to do instead)": "\uff08\u544a\u8bc9\u667a\u80fd\u4f53\u6539\u505a\u4ec0\u4e48\uff09",
+  "tell the agent what to do instead": "\u544a\u8bc9\u667a\u80fd\u4f53\u6539\u505a\u4ec0\u4e48",
+  "in this conversation": "\u5728\u6b64\u5bf9\u8bdd\u4e2d",
+  "in this project": "\u5728\u6b64\u9879\u76ee\u4e2d",
+  "in this workspace": "\u5728\u6b64\u5de5\u4f5c\u533a\u4e2d",
+  "Configure the browser subagent. It requires": "\u914d\u7f6e\u6d4f\u89c8\u5668\u5b50\u667a\u80fd\u4f53\u3002\u6b64\u529f\u80fd\u9700\u8981\u5b89\u88c5",
+  "to be installed. The browser subagent can be invoked by typing /browser in the conversation input box.": "\u3002\u5728\u5bf9\u8bdd\u8f93\u5165\u6846\u4e2d\u8f93\u5165 /browser \u5373\u53ef\u8c03\u7528\u6d4f\u89c8\u5668\u5b50\u667a\u80fd\u4f53\u3002"
 };
 
   // 2. Exact Phrase / Dynamic Templates
@@ -4976,7 +4984,35 @@
     if ((m = trimmed.match(/^Searched web:\s*"(.+)"$/i))) return `\u5df2\u641c\u7d22\u7f51\u9875\uff1a"${m[1]}"`;
     if ((m = trimmed.match(/^Searched for files:\s*(.+)$/i))) return `\u5df2\u641c\u7d22\u6587\u4ef6\uff1a${m[1]}`;
     if ((m = trimmed.match(/^Generated image:\s*"(.+)"$/i))) return `\u5df2\u751f\u6210\u56fe\u7247\uff1a"${m[1]}"`;
-    if ((m = trimmed.match(/^Explored\s+(.+)$/i))) return `\u5df2\u63a2\u7d22 ${m[1]}`;
+    if ((m = trimmed.match(/^Explored\s+(.+)$/i))) {
+      const unitMap = {
+        file: '\u4e2a\u6587\u4ef6', files: '\u4e2a\u6587\u4ef6',
+        folder: '\u4e2a\u6587\u4ef6\u5939', folders: '\u4e2a\u6587\u4ef6\u5939',
+        directory: '\u4e2a\u76ee\u5f55', directories: '\u4e2a\u76ee\u5f55',
+        search: '\u6b21\u641c\u7d22', searches: '\u6b21\u641c\u7d22',
+        task: '\u4e2a\u4efb\u52a1', tasks: '\u4e2a\u4efb\u52a1',
+        command: '\u6761\u547d\u4ee4', commands: '\u6761\u547d\u4ee4',
+        symbol: '\u4e2a\u7b26\u53f7', symbols: '\u4e2a\u7b26\u53f7',
+        definition: '\u4e2a\u5b9a\u4e49', definitions: '\u4e2a\u5b9a\u4e49',
+        reference: '\u5904\u5f15\u7528', references: '\u5904\u5f15\u7528',
+        match: '\u5904\u5339\u914d', matches: '\u5904\u5339\u914d',
+        edit: '\u5904\u7f16\u8f91', edits: '\u5904\u7f16\u8f91',
+        tool: '\u4e2a\u5de5\u5177', tools: '\u4e2a\u5de5\u5177',
+        result: '\u6761\u7ed3\u679c', results: '\u6761\u7ed3\u679c',
+        item: '\u9879', items: '\u9879'
+      };
+      const rawBody = m[1].trim();
+      const segs = rawBody.split(/\s*,\s*/);
+      if (segs.length > 0 && segs.every((s) => /^(\d+)\s+([a-z]+)$/i.test(s) && unitMap[s.replace(/^\d+\s+/, '').toLowerCase()])) {
+        const cnSegs = segs.map((s) => {
+          const sm = s.match(/^(\d+)\s+([a-z]+)$/i);
+          return `${sm[1]} ${unitMap[sm[2].toLowerCase()]}`;
+        });
+        return `\u5df2\u63a2\u7d22 ${cnSegs.join('\u3001')}`;
+      }
+      const replaced = rawBody.replace(/\b(\d+)\s+(files?|folders?|directories|directory|searches|search|tasks?|commands?|symbols?|definitions?|references?|matches|match|edits?|tools?|results?|items?)\b/gi, (_, n, u) => `${n} ${unitMap[u.toLowerCase()] || u}`);
+      return `\u5df2\u63a2\u7d22 ${replaced}`;
+    }
     if ((m = trimmed.match(/^Listed directory\s+(.+)$/i))) return `\u5df2\u5217\u51fa\u76ee\u5f55 ${m[1]}`;
     if ((m = trimmed.match(/^Waiting for command completion \(up to (\d+) seconds?\)$/i))) {
       return `\u7b49\u5f85\u547d\u4ee4\u6267\u884c\u5b8c\u6210\uff08\u6700\u591a ${m[1]} \u79d2\uff09`;
@@ -5025,14 +5061,38 @@
     if ((m = trimmed.match(/^Allow\s+(.+?)\s+to\s+(.+?)\?$/i))) {
       return `\u5141\u8bb8 ${m[1]} ${m[2]}\uff1f`;
     }
+    if ((m = trimmed.match(/^Allow\s+(viewing|reading|editing|writing|running|executing|deleting|creating|modifying|searching|accessing|opening|listing|updating)\s+(.+?)\?$/i))) {
+      const verbMap = {
+        viewing: '\u67e5\u770b', reading: '\u8bfb\u53d6', editing: '\u7f16\u8f91', writing: '\u5199\u5165',
+        running: '\u8fd0\u884c', executing: '\u8fd0\u884c', deleting: '\u5220\u9664', creating: '\u521b\u5efa',
+        modifying: '\u4fee\u6539', searching: '\u641c\u7d22', accessing: '\u8bbf\u95ee', opening: '\u6253\u5f00',
+        listing: '\u5217\u51fa', updating: '\u66f4\u65b0'
+      };
+      const v = verbMap[m[1].toLowerCase()] || m[1];
+      return `\u5141\u8bb8${v} ${m[2]}\uff1f`;
+    }
     if ((m = trimmed.match(/^Save rule to always allow (.+?)\?$/i))) {
       return `\u4fdd\u5b58\u89c4\u5219\u4ee5\u59cb\u7ec8\u5141\u8bb8 ${m[1]}\uff1f`;
+    }
+    if ((m = trimmed.match(/^Yes,\s+and\s+always\s+allow\s+'(.+?)'\s+in\s+this\s+(conversation|project|workspace)$/i))) {
+      const scopeMap = { conversation: '\u5bf9\u8bdd', project: '\u9879\u76ee', workspace: '\u5de5\u4f5c\u533a' };
+      const sc = scopeMap[m[2].toLowerCase()] || m[2];
+      return `\u662f\uff0c\u4e14\u5728\u6b64${sc}\u4e2d\u59cb\u7ec8\u5141\u8bb8 '${m[1]}'`;
     }
     if ((m = trimmed.match(/^Yes,\s+and\s+always\s+allow\s+'(.+?)'$/i))) {
       return `\u662f\uff0c\u4e14\u59cb\u7ec8\u5141\u8bb8 '${m[1]}'`;
     }
     if ((m = trimmed.match(/^Yes,\s+save\s+rule\s+for\s+'(.+?)'$/i))) {
       return `\u662f\uff0c\u4e3a '${m[1]}' \u4fdd\u5b58\u89c4\u5219`;
+    }
+    if ((m = trimmed.match(/^Run\s+(.+?)\s+finished$/i))) {
+      return `\u8fd0\u884c ${m[1]} \u5df2\u5b8c\u6210`;
+    }
+    if ((m = trimmed.match(/^Run\s+(.+?)\?$/i))) {
+      return `\u8fd0\u884c ${m[1]}\uff1f`;
+    }
+    if ((m = trimmed.match(/^Ran\s+(.+)$/i))) {
+      return `\u5df2\u8fd0\u884c ${m[1]}`;
     }
     if ((m = trimmed.match(/^You need (at least [\d,.]+|more) AI Credits to send messages\.\s*To continue using (.+?) now,\s*purchase more AI Credits\.?$/i))) {
       const amt = m[1].toLowerCase() === 'more' ? '\u66f4\u591a' : `\u81f3\u5c11 ${m[1].replace(/^at least\s+/i, '')}`;

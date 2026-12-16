@@ -383,6 +383,54 @@ for (const [k, expected] of Object.entries(mustTranslate)) {
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "OK")
 
+    def test_04_issue1_screenshot_full_coverage(self):
+        """Verify Issue #1 screenshot strings (Explored counters, scoped allow, gerund permissions, command timeline, split browser text) in engine.js and preload.js parity."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not available")
+        eng_text = open(ENGINE_PATH, "r", encoding="utf-8").read()
+        pre_text = open(PRELOAD_PATH, "r", encoding="utf-8").read()
+        marker = "// 2."
+        self.assertEqual(
+            eng_text[eng_text.find(marker):],
+            pre_text[pre_text.find(marker):],
+            "dist/preload.js logic tail must match dist/engine.js identically",
+        )
+        js = f"""
+        const eng = require({json.dumps(ENGINE_PATH)});
+        const cases = [
+          ["Explored 3 files, 14 folders", "已探索 3 个文件、14 个文件夹"],
+          ["Explored 4 files, 8 searches, 1 task", "已探索 4 个文件、8 次搜索、1 个任务"],
+          ["Explored 1 file", "已探索 1 个文件"],
+          ["Ran command", "已运行命令"],
+          ["Ran dotnet build Test.App.sln", "已运行 dotnet build Test.App.sln"],
+          ["Run dotnet build on Test.App.sln finished", "运行 dotnet build on Test.App.sln 已完成"],
+          ["Run Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50?", "运行 Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50？"],
+          ["Allow viewing head of Program.cs?", "允许查看 head of Program.cs？"],
+          ["Yes, allow this time", "是，仅本次允许"],
+          ["Yes, and always allow 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50' in this conversation", "是，且在此对话中始终允许 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50'"],
+          ["Yes, and always allow 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50' in this project", "是，且在此项目中始终允许 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50'"],
+          ["Yes, and always allow 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50' in this workspace", "是，且在此工作区中始终允许 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50'"],
+          ["Yes, and always allow 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50'", "是，且始终允许 'Get-Content \\"Identity\\\\Auth.Api\\\\Program.cs\\" -Head 50'"],
+          ["No (tell the agent what to do instead)", "否（告诉智能体改做什么）"],
+          ["(tell the agent what to do instead)", "（告诉智能体改做什么）"],
+          ["Waiting for user input", "等待用户输入"],
+          ["Configure the browser subagent. It requires", "配置浏览器子智能体。此功能需要安装"],
+          ["to be installed. The browser subagent can be invoked by typing /browser in the conversation input box.", "。在对话输入框中输入 /browser 即可调用浏览器子智能体。"]
+        ];
+        for (const [k, exp] of cases) {{
+          const got = eng.translateText(k);
+          if (got !== exp) {{
+            console.error("Mismatch", k, "got:", got, "exp:", exp);
+            process.exit(2);
+          }}
+        }}
+        console.log("OK");
+        """
+        proc = subprocess.run([node, "-e", js], cwd=PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

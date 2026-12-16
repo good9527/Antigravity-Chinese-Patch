@@ -4365,5 +4365,13 @@
   "⚠️ Failed to render LaTeX:": "⚠️ LaTeX 公式渲染失败：",
   "⚠️ Failed to render Mermaid diagram:": "⚠️ Mermaid 图表渲染失败：",
   "✓ Target set": "✓ 目标已设置",
-  "✓ macOS permissions granted": "✓ 已授予 macOS 系统权限"
+  "✓ macOS permissions granted": "✓ 已授予 macOS 系统权限",
+  "No (tell the agent what to do instead)": "否（告诉智能体改做什么）",
+  "(tell the agent what to do instead)": "（告诉智能体改做什么）",
+  "tell the agent what to do instead": "告诉智能体改做什么",
+  "in this conversation": "在此对话中",
+  "in this project": "在此项目中",
+  "in this workspace": "在此工作区中",
+  "Configure the browser subagent. It requires": "配置浏览器子智能体。此功能需要安装",
+  "to be installed. The browser subagent can be invoked by typing /browser in the conversation input box.": "。在对话输入框中输入 /browser 即可调用浏览器子智能体。"
 }
